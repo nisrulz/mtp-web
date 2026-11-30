@@ -2640,8 +2640,11 @@
 		async _getObjectPropDescDirect(property, format) {
 			return decodeObjectPropDesc(await this._executeForDataDirect(CODE.GET_OBJECT_PROP_DESC, [property, format]));
 		}
-		async _getObjectFormatDirect(objectHandle) {
-			return decodeObjectInfo(await this._executeForDataDirect(CODE.GET_OBJECT_INFO, [objectHandle])).format;
+		async _resolveObjectPropDescDirect(objectHandle, propertyCode, format) {
+			let objectFormat;
+			if (format == null) objectFormat = decodeObjectInfo(await this._executeForDataDirect(CODE.GET_OBJECT_INFO, [objectHandle])).format;
+			else objectFormat = readUint16(format, "format");
+			return this._getObjectPropDescDirect(propertyCode, objectFormat);
 		}
 		/**
 		* Read one object property when the caller already knows its data type.
@@ -2686,8 +2689,7 @@
 		async _getObjectPropertyDirect(objectHandle, property, format) {
 			const handle = readUint32(objectHandle, "objectHandle");
 			const propertyCode = readUint16(property, "property");
-			const objectFormat = format == null ? await this._getObjectFormatDirect(handle) : readUint16(format, "format");
-			const descriptor = await this._getObjectPropDescDirect(propertyCode, objectFormat);
+			const descriptor = await this._resolveObjectPropDescDirect(handle, propertyCode, format);
 			return {
 				descriptor,
 				value: decodePropertyValueData(await this._executeForDataDirect(CODE.GET_OBJECT_PROP_VALUE, [handle, propertyCode]), descriptor.dataType)
@@ -2714,10 +2716,8 @@
 			const handle = readUint32(objectHandle, "objectHandle");
 			const propertyCode = readUint16(property, "property");
 			let dataType = datatype;
-			if (dataType == null) {
-				const objectFormat = format == null ? await this._getObjectFormatDirect(handle) : readUint16(format, "format");
-				dataType = (await this._getObjectPropDescDirect(propertyCode, objectFormat)).dataType;
-			} else dataType = readUint16(dataType, "datatype");
+			if (dataType == null) dataType = (await this._resolveObjectPropDescDirect(handle, propertyCode, format)).dataType;
+			else dataType = readUint16(dataType, "datatype");
 			const { response } = await this._executeDirect(this._command(CODE.SET_OBJECT_PROP_VALUE, [handle, propertyCode]), { sendData: encodePropertyValue(dataType, value) });
 			return response;
 		}

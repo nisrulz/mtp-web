@@ -2612,11 +2612,17 @@ export default class Mtp extends EventTarget {
     );
   }
 
-  async _getObjectFormatDirect(objectHandle) {
-    const payload = await this._executeForDataDirect(CODE.GET_OBJECT_INFO, [
-      objectHandle,
-    ]);
-    return decodeObjectInfo(payload).format;
+  async _resolveObjectPropDescDirect(objectHandle, propertyCode, format) {
+    let objectFormat;
+    if (format == null) {
+      const payload = await this._executeForDataDirect(CODE.GET_OBJECT_INFO, [
+        objectHandle,
+      ]);
+      objectFormat = decodeObjectInfo(payload).format;
+    } else {
+      objectFormat = readUint16(format, 'format');
+    }
+    return this._getObjectPropDescDirect(propertyCode, objectFormat);
   }
 
   /**
@@ -2684,13 +2690,10 @@ export default class Mtp extends EventTarget {
   async _getObjectPropertyDirect(objectHandle, property, format) {
     const handle = readUint32(objectHandle, 'objectHandle');
     const propertyCode = readUint16(property, 'property');
-    const objectFormat =
-      format == null
-        ? await this._getObjectFormatDirect(handle)
-        : readUint16(format, 'format');
-    const descriptor = await this._getObjectPropDescDirect(
+    const descriptor = await this._resolveObjectPropDescDirect(
+      handle,
       propertyCode,
-      objectFormat,
+      format,
     );
     const payload = await this._executeForDataDirect(
       CODE.GET_OBJECT_PROP_VALUE,
@@ -2734,12 +2737,8 @@ export default class Mtp extends EventTarget {
     let dataType = datatype;
 
     if (dataType == null) {
-      const objectFormat =
-        format == null
-          ? await this._getObjectFormatDirect(handle)
-          : readUint16(format, 'format');
       dataType = (
-        await this._getObjectPropDescDirect(propertyCode, objectFormat)
+        await this._resolveObjectPropDescDirect(handle, propertyCode, format)
       ).dataType;
     } else {
       dataType = readUint16(dataType, 'datatype');

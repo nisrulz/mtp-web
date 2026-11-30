@@ -3174,6 +3174,27 @@ test('setObjectProperty reads the descriptor when the datatype is omitted', asyn
   assert.deepEqual(device.writes[4].bytes.slice(12), u32Fixture(4));
 });
 
+test('setObjectProperty skips descriptor lookup when given the datatype', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1)]),
+  );
+
+  const result = await mtp.setObjectProperty(
+    9,
+    OBJECT_PROPERTY.OBJECT_SIZE,
+    4096,
+    { datatype: MTP_DATATYPE.UINT32 },
+  );
+
+  assert.equal(result.code, 'OK');
+  assert.equal(device.writes.length, 3);
+  assert.deepEqual(commandParameters(device, 1), [
+    9,
+    OBJECT_PROPERTY.OBJECT_SIZE,
+  ]);
+  assert.deepEqual(device.writes[2].bytes.slice(12), u32Fixture(4096));
+});
+
 test('object references round-trip through the reference commands', async () => {
   const { mtp, device } = await openMtp(
     concatBytes([
