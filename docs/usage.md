@@ -43,9 +43,11 @@ Raise `maxContainerLength` for objects larger than 512 MiB. Raise
 `transferDeadlineMs` for slow transfers. Do not raise the limits for an
 untrusted device.
 
-`getFileStream()` needs device support for `GetPartialObject`. It reads the
-object size first. Its default chunk size is 1 MiB. Set `chunkSize` to use a
-different size. The chunk size must fit within `maxContainerLength`.
+`getFileStream()` reads the object size before it requests chunks. It uses
+`GetPartialObject` for sizes that fit in 32 bits. For larger objects, the
+device must support the ObjectSize property and `GetPartialObject64` with the
+low offset word first. The default chunk size is 1 MiB. Set `chunkSize` to
+change it. The chunk and its 12-byte header must fit within `maxContainerLength`.
 
 ## Browser
 

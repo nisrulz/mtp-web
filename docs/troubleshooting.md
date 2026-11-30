@@ -68,6 +68,14 @@ If both orders fail, `partialState` becomes `unsupported` and the method throws
 the last error. The library does not fall back to `getFile()`. Use `getFile()`
 in your application when `partialState` is `unsupported`.
 
+## A large download fails in `getFileStream()`
+
+If the ObjectInfo size is `0xffffffff`, the library reads the ObjectSize
+property to get the exact size. A file above that size also needs
+`GetPartialObject64` with the low offset word first. If the device cannot
+provide the size or perform the command, use a transfer tool that supports
+large files on that device.
+
 ## A thumbnail is empty
 
 A zero-byte thumbnail is valid. `getThumb()` returns an empty `Uint8Array`. Check

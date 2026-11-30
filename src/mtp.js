@@ -628,6 +628,15 @@ function readUint32(value, name) {
   return value;
 }
 
+function partial64Parameters(handle, offset, length, order) {
+  const position = BigInt(offset);
+  const low = Number(position & 0xffffffffn);
+  const high = Number(position >> 32n);
+  return order === 'hiFirst'
+    ? [handle, high, low, length]
+    : [handle, low, high, length];
+}
+
 function readMtpStringAt(bytes, offset) {
   if (offset >= bytes.byteLength) {
     return { text: '', offset };
@@ -3053,16 +3062,11 @@ export default class Mtp extends EventTarget {
   }
 
   async _requestPartial(objectHandle, offset, length, order) {
-    const high = Math.floor(offset / 2 ** 32);
-    const low = offset % 2 ** 32;
-    const offsetWords = order === 'hiFirst' ? [high, low] : [low, high];
-
     const { data } = await this._executeDirect(
-      this._command(CODE.GET_PARTIAL_OBJECT_64, [
-        objectHandle,
-        ...offsetWords,
-        length,
-      ]),
+      this._command(
+        CODE.GET_PARTIAL_OBJECT_64,
+        partial64Parameters(objectHandle, offset, length, order),
+      ),
       { expectData: true },
     );
 
@@ -3132,7 +3136,7 @@ export default class Mtp extends EventTarget {
   }
 
   /**
-   * Read one object as chunks with GetPartialObject.
+   * Read one object as chunks with GetPartialObject or GetPartialObject64.
    * @param {number} objectHandle
    * @param {DownloadStreamOptions} [options]
    * @returns {AsyncGenerator<Uint8Array>}
@@ -3145,18 +3149,28 @@ export default class Mtp extends EventTarget {
       DEFAULT_DOWNLOAD_CHUNK_SIZE,
       'chunkSize',
     );
-    if (chunkSize > 0xffffffff || chunkSize + 12 > this.maxContainerLength) {
-      throw new RangeError(
-        `chunkSize must not exceed ${Math.min(0xffffffff, this.maxContainerLength - 12)} bytes.`,
-      );
+    const maxChunkSize = Math.min(0xffffffff, this.maxContainerLength) - 12;
+    if (chunkSize > maxChunkSize) {
+      throw new RangeError(`chunkSize must not exceed ${maxChunkSize} bytes.`);
     }
 
-    const { size } = await this.getObjectInfo(handle);
-    let offset = 0;
+    const size = await this._getFileStreamSize(handle);
+    const needs64BitOffsets = size > 0xffffffffn;
+    const chunkSizeBigInt = BigInt(chunkSize);
+    let offset = 0n;
 
     while (offset < size) {
-      const requested = Math.min(chunkSize, size - offset);
-      const chunk = await this.getPartialObject(handle, offset, requested);
+      const remaining = size - offset;
+      const requested =
+        remaining < chunkSizeBigInt ? Number(remaining) : chunkSize;
+      const chunk = needs64BitOffsets
+        ? new Uint8Array(
+            await this._executeForData(
+              CODE.GET_PARTIAL_OBJECT_64,
+              partial64Parameters(handle, offset, requested, 'loFirst'),
+            ),
+          )
+        : await this.getPartialObject(handle, Number(offset), requested);
       if (chunk.byteLength === 0) {
         throw new Error(`Object ended after ${offset} of ${size} bytes.`);
       }
@@ -3166,13 +3180,31 @@ export default class Mtp extends EventTarget {
         );
       }
 
-      offset += chunk.byteLength;
+      offset += BigInt(chunk.byteLength);
       yield chunk;
 
       if (chunk.byteLength < requested && offset < size) {
         throw new Error(`Object ended after ${offset} of ${size} bytes.`);
       }
     }
+  }
+
+  async _getFileStreamSize(handle) {
+    const { size } = await this.getObjectInfo(handle);
+    if (size !== 0xffffffff) {
+      return BigInt(size);
+    }
+
+    // ObjectInfo uses this same value for objects too large for its size field.
+    const exactSize = await this.getObjectPropValue(
+      handle,
+      OBJECT_PROPERTY.OBJECT_SIZE,
+      MTP_DATATYPE.UINT64,
+    );
+    if (typeof exactSize !== 'bigint' || exactSize < 0xffffffffn) {
+      throw new RangeError('Invalid 64-bit ObjectSize for this object.');
+    }
+    return exactSize;
   }
 
   /**

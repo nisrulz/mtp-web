@@ -2754,6 +2754,118 @@ test('getFileStream rejects a partial read that ends before the object size', as
   assert.deepEqual(chunks, [Uint8Array.of(1)]);
 });
 
+test('getFileStream reads past 4 GiB with the 64-bit partial command', async t => {
+  const chunkSize = 1024 * 1024;
+  const first = new Uint8Array(chunkSize);
+  first[0] = 1;
+  const last = Uint8Array.of(2, 3);
+  const fixture = concatBytes([
+    response(OK, 0),
+    dataPacket(0x1008, 1, encodeObjectInfo({ size: 0xffffffff })),
+    response(OK, 1),
+    dataPacket(0x9803, 2, u32(2, 1)),
+    response(OK, 2),
+    dataPacket(0x95c1, 3, first),
+    response(OK, 3),
+    dataPacket(0x95c1, 4, last),
+    response(OK, 4),
+  ]);
+  const { mtp, device } = await openMtp(fixture);
+  const executeForData = mtp._executeForData.bind(mtp);
+  const repeatedChunk = new ArrayBuffer(chunkSize);
+  t.mock.method(mtp, '_executeForData', (code, params) => {
+    // Reuse a buffer for the intervening 4095 reads.
+    if (code.value === 0x95c1 && params[1] > 0 && params[2] === 0) {
+      assert.equal(params[3], chunkSize);
+      return repeatedChunk;
+    }
+    return executeForData(code, params);
+  });
+  const stream = mtp.getFileStream(9, { chunkSize });
+  let count = 0;
+  let bytes = 0;
+  for await (const chunk of stream) {
+    if (count === 0) {
+      assert.equal(chunk.byteLength, first.byteLength);
+      assert.deepEqual(chunk, first);
+    }
+    if (count === 4096) {
+      assert.deepEqual(chunk, last);
+    }
+    count += 1;
+    bytes += chunk.byteLength;
+  }
+
+  assert.equal(count, 4097);
+  assert.equal(bytes, 0x100000002);
+  assert.deepEqual(
+    device.writes
+      .slice(1)
+      .map(({ bytes }) =>
+        new DataView(
+          bytes.buffer,
+          bytes.byteOffset,
+          bytes.byteLength,
+        ).getUint16(6, true),
+      ),
+    [0x1008, 0x9803, 0x95c1, 0x95c1],
+  );
+  assert.deepEqual(commandParameters(device, 2), [9, 0xdc04]);
+  assert.deepEqual(commandParameters(device, 3), [9, 0, 0, chunkSize]);
+  assert.deepEqual(commandParameters(device, 4), [9, 0, 1, 2]);
+});
+
+test('getFileStream keeps the 32-bit partial command at the exact size limit', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1008, 1, encodeObjectInfo({ size: 0xffffffff })),
+      response(OK, 1),
+      dataPacket(0x9803, 2, u32(0xffffffff, 0)),
+      response(OK, 2),
+      dataPacket(0x101b, 3, Uint8Array.of(1)),
+      response(OK, 3),
+    ]),
+  );
+  const stream = mtp.getFileStream(9, { chunkSize: 1 });
+
+  assert.deepEqual(await stream.next(), {
+    done: false,
+    value: Uint8Array.of(1),
+  });
+  await stream.return();
+  assert.deepEqual(commandParameters(device, 3), [9, 0, 1]);
+});
+
+test('getFileStream rejects unusable 64-bit object size data', async () => {
+  for (const size of [u32(2), u32(10, 0)]) {
+    const { mtp, device } = await openMtp(
+      concatBytes([
+        response(OK, 0),
+        dataPacket(0x1008, 1, encodeObjectInfo({ size: 0xffffffff })),
+        response(OK, 1),
+        dataPacket(0x9803, 2, size),
+        response(OK, 2),
+      ]),
+    );
+    await assert.rejects(mtp.getFileStream(9).next(), RangeError);
+    assert.equal(device.writes.length, 3);
+    assert.equal(mtp.isTransportHealthy(), true);
+  }
+});
+
+test('getFileStream rejects a chunk that cannot fit in a container', async () => {
+  const { mtp, device } = await openMtp(response(OK, 0), {
+    maxContainerLength: 0xffffffff + 12,
+  });
+
+  await assert.rejects(
+    mtp.getFileStream(9, { chunkSize: 0xffffffff }).next(),
+    RangeError,
+  );
+  assert.equal(device.writes.length, 1);
+});
+
 test('storage, protection and capture commands use the standard parameters', async () => {
   const { mtp, device } = await openMtp(
     concatBytes([

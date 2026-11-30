@@ -341,13 +341,15 @@ argument for compatibility and does not use it.
 
 ### `getFileStream(handle, options?)`
 
-Returns `AsyncGenerator<Uint8Array>`: the object in partial reads. The method
-reads ObjectInfo first to get the object size. It uses `GetPartialObject` and
-needs device support for that command. The default `chunkSize` is 1048576 bytes.
-The chunk size must fit within `maxContainerLength`.
+Returns `AsyncGenerator<Uint8Array>` with one chunk per partial read. The method
+reads the size from ObjectInfo. If the size is `0xffffffff`, it reads the exact
+size from the `UINT64` ObjectSize property. Larger objects need device support
+for `GetPartialObject64` with the low offset word first. Smaller objects and
+objects of exactly `0xffffffff` bytes use `GetPartialObject`.
 
-The method throws if a partial read ends before the ObjectInfo size. The MTP
-ObjectInfo size field is 32 bits.
+The default `chunkSize` is 1048576 bytes. The chunk and its 12-byte header must
+fit within `maxContainerLength` and the 32-bit container length. The method
+throws if a partial read ends before the declared size.
 
 ### `close()`
 
@@ -437,7 +439,7 @@ public result and option types are:
 | `PartialState`             | `'unknown'`, `'supported'` or `'unsupported'`.                                                                                                                                                                   |
 | `UploadOptions`            | Upload fields, including `data`, `size`, `onProgress` and `signal`.                                                                                                                                              |
 | `UploadData`               | `Uint8Array`, `ArrayBuffer` or `AsyncIterable<Uint8Array>`.                                                                                                                                                      |
-| `GetFileStreamOptions`     | `chunkSize` for each `GetPartialObject` request.                                                                                                                                                                 |
+| `GetFileStreamOptions`     | `chunkSize` for each partial read.                                                                                                                                                                               |
 | `StorageInfo`              | The `getStorageInfo()` result.                                                                                                                                                                                   |
 | `ObjectInfo`               | The `getObjectInfo()` result.                                                                                                                                                                                    |
 | `PropListResult`           | The `getObjectPropertyList()` result with `count` and `elements`.                                                                                                                                                |
