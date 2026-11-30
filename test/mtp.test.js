@@ -2088,6 +2088,120 @@ test('getObjectHandles sends storage, format and parent', async () => {
   );
 });
 
+test('listFolder returns the root files and folders in device order', async () => {
+  const storageId = 0x00010001;
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1007, 1, countU32Fixture([22, 11])),
+      response(OK, 1),
+      dataPacket(
+        0x1008,
+        2,
+        encodeObjectInfo({
+          filename: 'Photos',
+          format: OBJECT_FORMAT.ASSOCIATION,
+        }),
+      ),
+      response(OK, 2),
+      dataPacket(
+        0x1008,
+        3,
+        encodeObjectInfo({ filename: 'image.jpg', size: 4096 }),
+      ),
+      response(OK, 3),
+    ]),
+  );
+
+  const objects = await mtp.listFolder({ storageId });
+
+  assert.deepEqual(
+    objects.map(({ handle, filename, format, size }) => ({
+      handle,
+      filename,
+      format,
+      size,
+    })),
+    [
+      {
+        handle: 22,
+        filename: 'Photos',
+        format: OBJECT_FORMAT.ASSOCIATION,
+        size: 0,
+      },
+      {
+        handle: 11,
+        filename: 'image.jpg',
+        format: OBJECT_FORMAT.UNDEFINED,
+        size: 4096,
+      },
+    ],
+  );
+  assert.deepEqual(
+    device.writes
+      .slice(1)
+      .map(({ bytes }) => parseContainerPacket(new DataView(bytes.buffer)))
+      .map(({ codeValue, transactionID, parameters }) => [
+        codeValue,
+        transactionID,
+        parameters,
+      ]),
+    [
+      [0x1007, 1, [storageId, 0, 0xffffffff]],
+      [0x1008, 2, [22]],
+      [0x1008, 3, [11]],
+    ],
+  );
+});
+
+test('listFolder returns an empty array for a nested folder without metadata reads', async () => {
+  const storageId = 0x00010001;
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1007, 1, countU32Fixture([])),
+      response(OK, 1),
+    ]),
+  );
+
+  assert.deepEqual(
+    await mtp.listFolder({ storageId, parentObjectHandle: 55 }),
+    [],
+  );
+  assert.deepEqual(commandParameters(device, 1), [storageId, 0, 55]);
+  assert.equal(device.writes.length, 2);
+});
+
+test('listFolder propagates a device error when a child no longer exists', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1007, 1, countU32Fixture([42, 43])),
+      response(OK, 1),
+      response(0x2009, 2),
+    ]),
+  );
+
+  await assert.rejects(
+    () => mtp.listFolder({ storageId: 0x00010001, parentObjectHandle: 55 }),
+    error =>
+      error instanceof MtpResponseError && error.code === 'InvalidObjectHandle',
+  );
+  assert.equal(device.writes.length, 3);
+  assert.equal(mtp.isTransportHealthy(), true);
+});
+
+test('listFolder rejects invalid options before reading from the device', async () => {
+  const { mtp, device } = await openMtp(response(OK, 0));
+
+  await assert.rejects(() => mtp.listFolder({}), /storageId/);
+  await assert.rejects(
+    () => mtp.listFolder({ storageId: 0x00010001, parentObjectHandle: 0 }),
+    /parentObjectHandle/,
+  );
+  assert.equal(device.writes.length, 1);
+});
+
 test('getNumObjects sends the storage, format and parent', async () => {
   const stream = concatBytes([response(OK, 0), response(OK, 1, [0])]);
   const device = new FakeDevice(stream);

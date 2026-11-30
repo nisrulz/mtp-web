@@ -279,6 +279,14 @@ export interface CreateFolderOptions {
   name: string;
 }
 
+/** Options for listing the direct children of a folder. */
+export interface ListFolderOptions {
+  /** Storage ID. Use `0xFFFFFFFF` for all storages. */
+  storageId: number;
+  /** Nonzero folder handle. Defaults to `0xFFFFFFFF` for the storage root. */
+  parentObjectHandle?: number;
+}
+
 export interface UploadOptions {
   storageId: number;
   /** Folder handle, `0xFFFFFFFF` for the storage root. */
@@ -598,6 +606,8 @@ export default class Mtp extends EventTarget {
     format?: number,
     parent?: number,
   ): Promise<number[]>;
+  /** Lists the direct children in the order given by the device. */
+  listFolder(options: ListFolderOptions): Promise<ObjectInfo[]>;
   getStorageIDs(): Promise<number[]>;
   getStorageInfo(storageId: number): Promise<StorageInfo>;
   getNumObjects(

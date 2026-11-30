@@ -269,6 +269,17 @@ const { value: battery } = await mtp.getDeviceProperty(0x5001);
 
 ## Folders and names
 
+Call `listFolder({ storageId })` to list the direct children of the storage
+root. Pass `parentObjectHandle` to list the children of a subfolder. Each
+entry includes the handle, filename, format and size.
+
+```javascript
+const entries = await mtp.listFolder({ storageId, parentObjectHandle });
+for (const { handle, filename, format, size } of entries) {
+  console.log(handle, filename, format, size);
+}
+```
+
 Call `createFolder()` to create an empty folder. Omit `parentObjectHandle` to
 create it at the storage root. Pass a folder handle to create a subfolder.
 Use the returned handle as the parent for an upload.

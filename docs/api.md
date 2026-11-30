@@ -127,6 +127,20 @@ Returns `Promise<number[]>`: the object handles for one storage, format and
 parent folder. The default values are all storages, all formats and the storage
 root.
 
+### `listFolder({ storageId, parentObjectHandle? })`
+
+Returns a `Promise<ObjectInfo[]>` with the direct children in the order
+given by the device. The list contains files and folders.
+
+Pass an unsigned 32-bit `storageId`. Use `0xffffffff` for all storages.
+Omit `parentObjectHandle` or pass `0xffffffff` to list the storage root.
+Pass a nonzero folder handle to list a subfolder. The method rejects `0`
+because it requests all objects, including descendants.
+
+The method reads the child handles first. It then reads the metadata for each
+handle in sequence. The device can change the folder during these reads.
+A read error rejects the call.
+
 ### `getStorageIDs()`
 
 Returns `Promise<number[]>`: the storage IDs on the device. The result has no
@@ -464,6 +478,7 @@ public result and option types are:
 | `UploadData`               | `Uint8Array`, `ArrayBuffer` or `AsyncIterable<Uint8Array>`.                                                                                                                                                      |
 | `GetFileStreamOptions`     | `chunkSize` for each partial read.                                                                                                                                                                               |
 | `CreateFolderOptions`      | Storage ID, optional parent handle and folder name.                                                                                                                                                              |
+| `ListFolderOptions`        | Storage ID and optional parent handle.                                                                                                                                                                           |
 | `StorageInfo`              | The `getStorageInfo()` result.                                                                                                                                                                                   |
 | `ObjectInfo`               | The `getObjectInfo()` result.                                                                                                                                                                                    |
 | `PropListResult`           | The `getObjectPropertyList()` result with `count` and `elements`.                                                                                                                                                |

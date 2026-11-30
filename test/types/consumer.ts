@@ -18,6 +18,7 @@ import Mtp, {
   type DevicePropDesc,
   type DevicePropertyResult,
   type GetFileStreamOptions,
+  type ListFolderOptions,
   type MtpLogger,
   type MtpLogLevel,
   type MtpOptions,
@@ -144,6 +145,11 @@ async function exercise(): Promise<void> {
   };
   const folderHandle: number = await mtp.createFolder(folderOptions);
   const renamed: Container = await mtp.renameObject(folderHandle, 'Photos');
+  const listFolderOptions: ListFolderOptions = {
+    storageId: storage.storageId,
+    parentObjectHandle: folderHandle,
+  };
+  const children: ObjectInfo[] = await mtp.listFolder(listFolderOptions);
 
   const sentProperties: Container = await mtp.sendObjectPropertyList(
     storage.storageId,
@@ -247,6 +253,7 @@ async function exercise(): Promise<void> {
     partialState,
     thumbnail,
     renamed,
+    children,
     sentProperties,
     deleted,
     supported,

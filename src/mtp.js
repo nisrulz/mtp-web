@@ -3179,6 +3179,28 @@ export default class Mtp extends EventTarget {
     return decodeUint32List(payload);
   }
 
+  /**
+   * Read metadata for the direct children of one folder or storage root.
+   * @param {import('./mtp.d.ts').ListFolderOptions} options
+   * @returns {Promise<import('./mtp.d.ts').ObjectInfo[]>}
+   */
+  async listFolder({ storageId, parentObjectHandle = 0xffffffff }) {
+    const storage = readUint32(storageId, 'storageId');
+    const parent = readUint32(parentObjectHandle, 'parentObjectHandle');
+    if (parent === 0) {
+      throw new RangeError(
+        'parentObjectHandle must be a folder handle or 0xffffffff for the storage root.',
+      );
+    }
+
+    const handles = await this.getObjectHandles(storage, 0, parent);
+    const children = [];
+    for (const handle of handles) {
+      children.push(await this.getObjectInfo(handle));
+    }
+    return children;
+  }
+
   async getFileName(objectHandle) {
     return this._enqueue(() => this._getFileNameDirect(objectHandle));
   }
