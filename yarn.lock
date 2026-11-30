@@ -1299,6 +1299,9 @@ __metadata:
     typescript: "npm:^7.0.2"
     usb: "npm:3.3.0"
     vite: "npm:^8.4.0"
+  dependenciesMeta:
+    puppeteer:
+      built: true
   languageName: unknown
   linkType: soft
 
