@@ -28,6 +28,7 @@ const mtp = new Mtp(vendorId, productId, device, options);
 | `readTimeoutMs`         | `number`  | `30000`     | Idle timeout for one USB read in milliseconds.                             |
 | `writeTimeoutMs`        | `number`  | `30000`     | Timeout for one USB OUT write in milliseconds.                             |
 | `uploadSourceTimeoutMs` | `number`  | `30000`     | Idle timeout while an upload waits for its next source chunk.              |
+| `uploadDeadlineMs`      | `number`  | `3600000`   | Total upload deadline in milliseconds. The default is 1 hour.              |
 | `transferDeadlineMs`    | `number`  | `300000`    | Total deadline for one command in milliseconds. The default is 5 minutes.  |
 | `maxEventBlocks`        | `number`  | `100`       | Maximum consecutive event blocks before the command fails.                 |
 | `logLevel`              | `string`  | `'silent'`  | `silent`, `error`, `warn`, `info` or `debug`. Logging is off by default.   |
@@ -248,6 +249,12 @@ transport unhealthy. The method waits up to `uploadSourceTimeoutMs` for each
 source chunk. The default is 30000 milliseconds. A timeout after `SendObject`
 starts also marks the transport unhealthy.
 
+`uploadDeadlineMs` starts when the upload leaves the command queue. It covers
+the metadata, data, response and any handle lookup. If it expires during an
+incomplete transfer, the transport becomes unhealthy. Endpoint cleanup can
+continue after the deadline. If a handle lookup fails after the device accepts
+the file, check the target folder before you upload it again.
+
 Returns `Promise<number>`: the object handle of the new file. A device can omit
 the handle in the SendObjectInfo response. In this case, the method finds the
 handle in the parent folder by file name.
@@ -423,29 +430,29 @@ The package includes `src/mtp.d.ts`. The declarations cover the class,
 constructor options, events, properties, methods and exported helpers. The
 public result and option types are:
 
-| Type                       | Shape                                                                                                                                                                                        |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DeviceInfo`               | The PTP DeviceInfo fields, for example `Manufacturer`, `Model` and `SerialNumber`.                                                                                                           |
-| `PartialOrder`             | `'hiFirst'` or `'loFirst'`.                                                                                                                                                                  |
-| `PartialState`             | `'unknown'`, `'supported'` or `'unsupported'`.                                                                                                                                               |
-| `UploadOptions`            | Upload fields, including `data`, `size`, `onProgress` and `signal`.                                                                                                                          |
-| `UploadData`               | `Uint8Array`, `ArrayBuffer` or `AsyncIterable<Uint8Array>`.                                                                                                                                  |
-| `GetFileStreamOptions`     | `chunkSize` for each `GetPartialObject` request.                                                                                                                                             |
-| `StorageInfo`              | The `getStorageInfo()` result.                                                                                                                                                               |
-| `ObjectInfo`               | The `getObjectInfo()` result.                                                                                                                                                                |
-| `PropListResult`           | The `getObjectPropertyList()` result with `count` and `elements`.                                                                                                                            |
-| `PropertyForm`             | A property form: range, enumeration, date, array, string or `null`.                                                                                                                          |
-| `DevicePropDesc`           | A device property descriptor.                                                                                                                                                                |
-| `ObjectPropDesc`           | An object property descriptor.                                                                                                                                                               |
-| `DevicePropertyResult`     | `getDeviceProperty()` returns `descriptor` and `value`.                                                                                                                                      |
-| `ObjectPropertyResult`     | `getObjectProperty()` returns `descriptor` and `value`.                                                                                                                                      |
-| `SetObjectPropertyOptions` | `datatype` and `format` for `setObjectProperty()`.                                                                                                                                           |
-| `Container`                | A parsed MTP container.                                                                                                                                                                      |
-| `MtpLogLevel`              | `'silent'`, `'error'`, `'warn'`, `'info'` or `'debug'`.                                                                                                                                      |
-| `MtpLogger`                | Optional `debug`, `info`, `warn` and `error` functions.                                                                                                                                      |
-| `NavigatorLike`            | `userAgent` and `usb` shape accepted by `isSupported()`.                                                                                                                                     |
-| `MtpOptions`               | `maxContainerLength`, `readTimeoutMs`, `writeTimeoutMs`, `uploadSourceTimeoutMs`, `transferDeadlineMs`, `maxEventBlocks`, `logLevel`, `logger`, `writeChunkSize` and `sendZeroLengthPacket`. |
-| `UsbDevice`                | A minimal structural WebUSB device. A real `USBDevice` fits this type.                                                                                                                       |
-| `UsbTransport`             | `getDevices()` and `requestDevice()`. The `usb` shim fits this type.                                                                                                                         |
+| Type                       | Shape                                                                                                                                                                                                            |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DeviceInfo`               | The PTP DeviceInfo fields, for example `Manufacturer`, `Model` and `SerialNumber`.                                                                                                                               |
+| `PartialOrder`             | `'hiFirst'` or `'loFirst'`.                                                                                                                                                                                      |
+| `PartialState`             | `'unknown'`, `'supported'` or `'unsupported'`.                                                                                                                                                                   |
+| `UploadOptions`            | Upload fields, including `data`, `size`, `onProgress` and `signal`.                                                                                                                                              |
+| `UploadData`               | `Uint8Array`, `ArrayBuffer` or `AsyncIterable<Uint8Array>`.                                                                                                                                                      |
+| `GetFileStreamOptions`     | `chunkSize` for each `GetPartialObject` request.                                                                                                                                                                 |
+| `StorageInfo`              | The `getStorageInfo()` result.                                                                                                                                                                                   |
+| `ObjectInfo`               | The `getObjectInfo()` result.                                                                                                                                                                                    |
+| `PropListResult`           | The `getObjectPropertyList()` result with `count` and `elements`.                                                                                                                                                |
+| `PropertyForm`             | A property form: range, enumeration, date, array, string or `null`.                                                                                                                                              |
+| `DevicePropDesc`           | A device property descriptor.                                                                                                                                                                                    |
+| `ObjectPropDesc`           | An object property descriptor.                                                                                                                                                                                   |
+| `DevicePropertyResult`     | `getDeviceProperty()` returns `descriptor` and `value`.                                                                                                                                                          |
+| `ObjectPropertyResult`     | `getObjectProperty()` returns `descriptor` and `value`.                                                                                                                                                          |
+| `SetObjectPropertyOptions` | `datatype` and `format` for `setObjectProperty()`.                                                                                                                                                               |
+| `Container`                | A parsed MTP container.                                                                                                                                                                                          |
+| `MtpLogLevel`              | `'silent'`, `'error'`, `'warn'`, `'info'` or `'debug'`.                                                                                                                                                          |
+| `MtpLogger`                | Optional `debug`, `info`, `warn` and `error` functions.                                                                                                                                                          |
+| `NavigatorLike`            | `userAgent` and `usb` shape accepted by `isSupported()`.                                                                                                                                                         |
+| `MtpOptions`               | `maxContainerLength`, `readTimeoutMs`, `writeTimeoutMs`, `uploadSourceTimeoutMs`, `uploadDeadlineMs`, `transferDeadlineMs`, `maxEventBlocks`, `logLevel`, `logger`, `writeChunkSize` and `sendZeroLengthPacket`. |
+| `UsbDevice`                | A minimal structural WebUSB device. A real `USBDevice` fits this type.                                                                                                                                           |
+| `UsbTransport`             | `getDevices()` and `requestDevice()`. The `usb` shim fits this type.                                                                                                                                             |
 
 The declarations need TypeScript 5 or newer and the `ES2022` and `DOM` libs.

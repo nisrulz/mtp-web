@@ -68,6 +68,7 @@ const options: MtpOptions = {
   readTimeoutMs: 1000,
   writeTimeoutMs: 1000,
   uploadSourceTimeoutMs: 1500,
+  uploadDeadlineMs: 60_000,
   transferDeadlineMs: 2000,
   maxEventBlocks: 4,
   logLevel,

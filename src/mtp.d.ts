@@ -94,6 +94,8 @@ export interface MtpOptions {
   writeTimeoutMs?: number;
   /** Upload source idle timeout in milliseconds. Defaults to 30000. */
   uploadSourceTimeoutMs?: number;
+  /** Total upload deadline in milliseconds. Defaults to 3600000. */
+  uploadDeadlineMs?: number;
   /** Total deadline for one command in milliseconds. */
   transferDeadlineMs?: number;
   /** Maximum consecutive event blocks before a command fails. */
@@ -535,6 +537,7 @@ export default class Mtp extends EventTarget {
   readTimeoutMs: number;
   writeTimeoutMs: number;
   uploadSourceTimeoutMs: number;
+  uploadDeadlineMs: number;
   transferDeadlineMs: number;
   maxEventBlocks: number;
   logLevel: MtpLogLevel;

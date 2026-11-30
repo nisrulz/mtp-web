@@ -20,7 +20,8 @@ before you upload or delete data.
 The library limits the resources that a broken or hostile device can consume.
 The defaults are 512 MiB for one inbound container, 30 seconds for one idle
 read, 30 seconds for one USB OUT write, 30 seconds while an upload waits for its
-next source chunk, 5 minutes for one command and 100 consecutive event blocks.
+next source chunk, 1 hour for one upload, 5 minutes for one read phase and 100
+consecutive event blocks.
 Pass the limits to the constructor:
 
 ```javascript
@@ -29,6 +30,7 @@ const mtp = new Mtp(vendorId, productId, device, {
   readTimeoutMs: 30000,
   writeTimeoutMs: 30000,
   uploadSourceTimeoutMs: 30000,
+  uploadDeadlineMs: 3600000,
   transferDeadlineMs: 300000,
   maxEventBlocks: 100,
 });
@@ -37,6 +39,7 @@ const mtp = new Mtp(vendorId, productId, device, {
 Raise `maxContainerLength` for objects larger than 512 MiB. Raise
 `writeTimeoutMs` for a phone that pauses while it accepts upload data. Raise
 `uploadSourceTimeoutMs` when your source pauses between chunks. Raise
+`uploadDeadlineMs` for an upload that needs more total time. Raise
 `transferDeadlineMs` for slow transfers. Do not raise the limits for an
 untrusted device.
 

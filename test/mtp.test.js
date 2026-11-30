@@ -3372,6 +3372,140 @@ test('an aborted streaming upload marks the transport unhealthy', async () => {
   assert.equal(mtp.transportHealthy, false);
 });
 
+test('the upload deadline stops a source that continues to produce data', async t => {
+  const device = new FakeDevice(
+    concatBytes([
+      response(OK, 0),
+      response(OK, 1, [0x00010001, 0xffffffff, 77]),
+      response(OK, 2),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device, { uploadDeadlineMs: 25 });
+  await mtp.ready;
+  await mtp.openSession();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let sourceClosed = false;
+  const source = async function* () {
+    try {
+      for (const value of [1, 2, 3]) {
+        now += 10;
+        yield Uint8Array.of(value);
+      }
+    } finally {
+      sourceClosed = true;
+    }
+  };
+
+  await assert.rejects(
+    () =>
+      mtp.uploadFile({
+        storageId: 0x00010001,
+        parentObjectHandle: 0xffffffff,
+        filename: 'slow.bin',
+        data: source(),
+        size: 3,
+      }),
+    /MTP upload deadline exceeded/,
+  );
+
+  const [first, second] = device.writes.slice(4).map(write => write.bytes);
+  assert.deepEqual(
+    [...first, ...second],
+    [...dataPacket(0x100d, 2, Uint8Array.of(1, 2, 3)).slice(0, -1)],
+  );
+  assert.equal(device.writes.length, 6);
+  assert.equal(sourceClosed, true);
+  assert.equal(mtp.isTransportHealthy(), false);
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+});
+
+test('the upload deadline bounds a pending USB write', async t => {
+  const device = new FakeDevice(
+    concatBytes([
+      response(OK, 0),
+      response(OK, 1, [0x00010001, 0xffffffff, 77]),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device, { uploadDeadlineMs: 25 });
+  await mtp.ready;
+  await mtp.openSession();
+  const write = device.transferOut.bind(device);
+  let stalled = false;
+  t.mock.method(device, 'transferOut', (endpoint, bytes) => {
+    if (device.writes.length === 4) {
+      stalled = true;
+      return new Promise(() => {});
+    }
+    return write(endpoint, bytes);
+  });
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const outcome = mtp
+    .uploadFile({
+      storageId: 0x00010001,
+      parentObjectHandle: 0xffffffff,
+      filename: 'stalled.bin',
+      data: Uint8Array.of(1),
+    })
+    .catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stalled, true);
+  t.mock.timers.tick(25);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(resolve)),
+  ]);
+  assert.match(error?.message ?? '', /MTP upload deadline exceeded/);
+  assert.deepEqual(device.clearedHalt, { direction: 'out', endpointNumber: 2 });
+  assert.equal(mtp.isTransportHealthy(), false);
+});
+
+test('the upload deadline bounds the final response wait', async t => {
+  const device = new FakeDevice(
+    concatBytes([
+      response(OK, 0),
+      response(OK, 1, [0x00010001, 0xffffffff, 77]),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device, { uploadDeadlineMs: 25 });
+  await mtp.ready;
+  await mtp.openSession();
+  let waitingForResponse = false;
+  t.mock.method(device, 'transferIn', () => {
+    waitingForResponse = true;
+    return new Promise(() => {});
+  });
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const outcome = mtp
+    .uploadFile({
+      storageId: 0x00010001,
+      parentObjectHandle: 0xffffffff,
+      filename: 'pending-response.bin',
+      data: Uint8Array.of(1),
+    })
+    .catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(waitingForResponse, true);
+  assert.deepEqual(
+    device.writes.at(-1).bytes,
+    dataPacket(0x100d, 2, Uint8Array.of(1)),
+  );
+  t.mock.timers.tick(25);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(resolve)),
+  ]);
+  assert.match(error?.message ?? '', /MTP upload deadline exceeded/);
+  assert.deepEqual(device.clearedHalt, { direction: 'in', endpointNumber: 1 });
+  assert.equal(mtp.isTransportHealthy(), false);
+});
+
 test('uploadFile times out waiting for its source and poisons the transport', async t => {
   const stream = concatBytes([
     response(OK, 0),

@@ -149,6 +149,13 @@ abort signal also stops a pending wait. The library asks the source to stop, but
 it cannot cancel every async iterator. A timeout or abort after `SendObject`
 starts marks the transport unhealthy.
 
+## `MTP upload deadline exceeded`
+
+The upload took longer than `uploadDeadlineMs`. The default is 1 hour. Check
+the target folder before you try again. The device can accept the file before
+the deadline stops a handle lookup. If the transport is unhealthy, follow the
+recovery steps above.
+
 ## An upload stalls after the last byte
 
 Some devices wait for the end of the USB transfer instead of the MTP container

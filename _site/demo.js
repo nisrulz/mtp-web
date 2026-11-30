@@ -65,44 +65,71 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 function withTimeout(promise, ms, message) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message)), ms);
+    timer = setTimeout(
+      () =>
+        reject(typeof message === 'string' ? new Error(message) : message()),
+      ms,
+    );
   });
 
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-function waitForUploadChunk(iterator, signal, timeoutMs) {
-  const pending = Promise.resolve().then(() => iterator.next());
-  let onAbort;
-  let result = pending;
-
-  if (signal) {
-    const aborted = new Promise((_, reject) => {
-      onAbort = () => reject(createAbortError());
-      signal.addEventListener('abort', onAbort, { once: true });
-      if (signal.aborted) {
-        onAbort();
-      }
-    });
-    result = Promise.race([pending, aborted]);
+class UploadDeadlineError extends Error {
+  constructor() {
+    super('MTP upload deadline exceeded.');
   }
+}
 
-  return withTimeout(
-    result,
+function uploadTimeLeft(deadline = Infinity) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    throw new UploadDeadlineError();
+  }
+  return remaining;
+}
+
+async function withUploadDeadline(start, timeoutMs, message, deadline) {
+  if (deadline === Infinity) {
+    return withTimeout(Promise.resolve().then(start), timeoutMs, message);
+  }
+  const remaining = uploadTimeLeft(deadline);
+  const result = await withTimeout(
+    Promise.resolve().then(start),
+    Math.min(remaining, timeoutMs),
+    remaining <= timeoutMs ? () => new UploadDeadlineError() : message,
+  );
+  uploadTimeLeft(deadline);
+  return result;
+}
+
+function waitForUploadChunk(iterator, signal, timeoutMs, uploadDeadline) {
+  let onAbort;
+  return withUploadDeadline(
+    () => {
+      if (!signal) {
+        return iterator.next();
+      }
+      const aborted = new Promise((_, reject) => {
+        onAbort = () => reject(createAbortError());
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) {
+          onAbort();
+        }
+      });
+      return Promise.race([
+        aborted,
+        Promise.resolve().then(() => iterator.next()),
+      ]);
+    },
     timeoutMs,
     'Timed out waiting for data from the upload source.',
-  )
-    .catch(error => {
-      Promise.resolve()
-        .then(() => iterator.return?.())
-        .catch(() => {});
-      throw error;
-    })
-    .finally(() => {
-      if (onAbort) {
-        signal.removeEventListener('abort', onAbort);
-      }
-    });
+    uploadDeadline,
+  ).finally(() => {
+    if (onAbort) {
+      signal.removeEventListener('abort', onAbort);
+    }
+  });
 }
 
 const TYPE = [
@@ -122,6 +149,7 @@ const EVENT_BLOCK = 4;
 const DEFAULT_READ_TIMEOUT_MS = 30000;
 const DEFAULT_WRITE_TIMEOUT_MS = 30000;
 const DEFAULT_UPLOAD_SOURCE_TIMEOUT_MS = 30000;
+const DEFAULT_UPLOAD_DEADLINE_MS = 60 * 60 * 1000;
 const DEFAULT_TRANSFER_DEADLINE_MS = 300000;
 const DEFAULT_MAX_CONTAINER_LENGTH = 512 * 1024 * 1024;
 const DEFAULT_MAX_EVENT_BLOCKS = 100;
@@ -1563,6 +1591,7 @@ function createAbortError() {
  * @property {number} [readTimeoutMs] Idle read timeout.
  * @property {number} [writeTimeoutMs] USB OUT write timeout. Default 30000.
  * @property {number} [uploadSourceTimeoutMs] Upload source idle timeout. Default 30000.
+ * @property {number} [uploadDeadlineMs] Total upload deadline. Default 3600000.
  * @property {number} [transferDeadlineMs] Total read deadline.
  * @property {number} [maxEventBlocks] Consecutive event blocks allowed.
  * @property {'silent'|'error'|'warn'|'info'|'debug'} [logLevel] Log threshold.
@@ -1579,6 +1608,7 @@ function createAbortError() {
 
 /**
  * @typedef {object} UploadStreamOptions
+ * @property {number} [uploadDeadline]
  * @property {AbortSignal} [signal]
  * @property {(sent: number) => void} [onProgress]
  */
@@ -1624,6 +1654,11 @@ class Mtp extends EventTarget {
       settings.uploadSourceTimeoutMs,
       DEFAULT_UPLOAD_SOURCE_TIMEOUT_MS,
       'uploadSourceTimeoutMs',
+    );
+    this.uploadDeadlineMs = positiveInteger(
+      settings.uploadDeadlineMs,
+      DEFAULT_UPLOAD_DEADLINE_MS,
+      'uploadDeadlineMs',
     );
     this.transferDeadlineMs = positiveInteger(
       settings.transferDeadlineMs,
@@ -2139,7 +2174,7 @@ class Mtp extends EventTarget {
     this._rxLength = 0;
   }
 
-  async _readExactly(count, deadline = Date.now() + this.transferDeadlineMs) {
+  async _readExactly(count, deadline, uploadDeadline = Infinity) {
     if (!this.usbconfig) {
       throw new Error('The MTP device is not ready.');
     }
@@ -2159,15 +2194,15 @@ class Mtp extends EventTarget {
 
       let result;
       try {
-        result = await withTimeout(
-          Promise.resolve().then(() =>
+        result = await withUploadDeadline(
+          () =>
             this.device.transferIn(
               this.usbconfig.inEPnum,
               this.usbconfig.inPacketSize,
             ),
-          ),
           this.readTimeoutMs,
           'Timed out waiting for data from the MTP device.',
+          uploadDeadline,
         );
       } catch (error) {
         this.transportHealthy = false;
@@ -2209,13 +2244,13 @@ class Mtp extends EventTarget {
         this.transportHealthy = false;
         throw new Error('Timed out waiting for data from the MTP device.');
       }
-      await delay(10);
+      await delay(Math.min(10, Math.max(0, uploadDeadline - Date.now())));
     }
   }
 
   /** Read exactly one complete MTP container. */
-  async read(deadline = Date.now() + this.transferDeadlineMs) {
-    await this._readExactly(12, deadline);
+  async read(deadline = Date.now() + this.transferDeadlineMs, uploadDeadline) {
+    await this._readExactly(12, deadline, uploadDeadline);
 
     const header = new DataView(
       this._rxBuffer.buffer,
@@ -2236,7 +2271,7 @@ class Mtp extends EventTarget {
       );
     }
 
-    await this._readExactly(containerLength, deadline);
+    await this._readExactly(containerLength, deadline, uploadDeadline);
 
     const bytes = this._take(containerLength);
     try {
@@ -2269,11 +2304,15 @@ class Mtp extends EventTarget {
    * device may answer OK without a data phase when the dataset is empty, so an
    * OK response is returned to the caller as the whole result.
    */
-  async readData(deadline = Date.now() + this.transferDeadlineMs, operation) {
+  async readData(
+    deadline = Date.now() + this.transferDeadlineMs,
+    operation,
+    uploadDeadline,
+  ) {
     let eventBlocks = 0;
 
     for (;;) {
-      const container = await this.read(deadline);
+      const container = await this.read(deadline, uploadDeadline);
 
       if (container.typeValue === EVENT_BLOCK) {
         eventBlocks = this._countEventBlock(eventBlocks);
@@ -2300,11 +2339,12 @@ class Mtp extends EventTarget {
     transactionID,
     deadline = Date.now() + this.transferDeadlineMs,
     operation,
+    uploadDeadline,
   ) {
     let eventBlocks = 0;
 
     for (;;) {
-      const container = await this.read(deadline);
+      const container = await this.read(deadline, uploadDeadline);
 
       if (container.typeValue === EVENT_BLOCK) {
         eventBlocks = this._countEventBlock(eventBlocks);
@@ -2382,8 +2422,14 @@ class Mtp extends EventTarget {
 
   async _executeDirect(
     container,
-    { expectData = false, sendData = null, acceptCodes = [] } = {},
+    {
+      expectData = false,
+      sendData = null,
+      acceptCodes = [],
+      uploadDeadline = Infinity,
+    } = {},
   ) {
+    uploadTimeLeft(uploadDeadline);
     const transactionID = this.transactionID;
     this._log('debug', 'command', {
       code: findName(CODE, container.code),
@@ -2393,13 +2439,14 @@ class Mtp extends EventTarget {
       sendDataBytes: sendData == null ? 0 : normalizeBytes(sendData).byteLength,
     });
 
-    await this.write(this.buildContainerPacket(container));
+    await this.write(this.buildContainerPacket(container), uploadDeadline);
 
     if (sendData != null) {
       await this._writeDataContainer(
         container.code,
         transactionID,
         normalizeBytes(sendData),
+        { uploadDeadline },
       );
     }
 
@@ -2408,7 +2455,7 @@ class Mtp extends EventTarget {
     const deadline = Date.now() + this.transferDeadlineMs;
     let received = null;
     if (expectData) {
-      received = await this.readData(deadline, container.code);
+      received = await this.readData(deadline, container.code, uploadDeadline);
       if (received.transactionID !== transactionID) {
         this.transportHealthy = false;
         throw new Error(
@@ -2424,7 +2471,12 @@ class Mtp extends EventTarget {
     const response =
       received?.typeValue === RESPONSE_BLOCK
         ? received
-        : await this._readResponse(transactionID, deadline, container.code);
+        : await this._readResponse(
+            transactionID,
+            deadline,
+            container.code,
+            uploadDeadline,
+          );
     const data = received?.typeValue === DATA_BLOCK ? received : null;
     this._log('debug', 'response', {
       code: response.code,
@@ -2458,9 +2510,10 @@ class Mtp extends EventTarget {
     return data ? data.payload : new ArrayBuffer(0);
   }
 
-  async _executeForDataDirect(code, payload = []) {
+  async _executeForDataDirect(code, payload = [], uploadDeadline) {
     const { data } = await this._executeDirect(this._command(code, payload), {
       expectData: true,
+      uploadDeadline,
     });
     return data ? data.payload : new ArrayBuffer(0);
   }
@@ -2473,7 +2526,7 @@ class Mtp extends EventTarget {
     return response;
   }
 
-  async write(buffer) {
+  async write(buffer, uploadDeadline = Infinity) {
     if (!this.usbconfig) {
       throw new Error('The MTP device is not ready.');
     }
@@ -2490,15 +2543,15 @@ class Mtp extends EventTarget {
       let result;
 
       try {
-        result = await withTimeout(
-          Promise.resolve().then(() =>
+        result = await withUploadDeadline(
+          () =>
             this.device.transferOut(
               this.usbconfig.outEPnum,
               /** @type {BufferSource} */ (bytes.subarray(offset)),
             ),
-          ),
           this.writeTimeoutMs,
           'Timed out waiting for the MTP device to accept data.',
+          uploadDeadline,
         );
       } catch (error) {
         this.transportHealthy = false;
@@ -2560,7 +2613,7 @@ class Mtp extends EventTarget {
     code,
     transactionID,
     bytes,
-    { signal, onProgress } = {},
+    { signal, onProgress, uploadDeadline } = {},
   ) {
     const header = this._dataContainerHeader(
       code,
@@ -2570,7 +2623,7 @@ class Mtp extends EventTarget {
     let sent = 0;
 
     if (bytes.byteLength === 0) {
-      await this.write(header);
+      await this.write(header, uploadDeadline);
     } else {
       const firstLength = Math.min(bytes.byteLength, this.writeChunkSize - 12);
       if (signal?.aborted) {
@@ -2580,7 +2633,7 @@ class Mtp extends EventTarget {
       const first = new Uint8Array(12 + firstLength);
       first.set(header, 0);
       first.set(bytes.subarray(0, firstLength), 12);
-      await this.write(first);
+      await this.write(first, uploadDeadline);
       sent = firstLength;
       onProgress?.(sent);
 
@@ -2590,32 +2643,31 @@ class Mtp extends EventTarget {
         }
 
         const end = Math.min(sent + this.writeChunkSize, bytes.byteLength);
-        await this.write(bytes.subarray(sent, end));
+        await this.write(bytes.subarray(sent, end), uploadDeadline);
         sent = end;
         onProgress?.(sent);
       }
     }
 
-    await this._endDataPhase(12 + bytes.byteLength);
+    await this._endDataPhase(12 + bytes.byteLength, uploadDeadline);
     return sent;
   }
 
   /**
    * @param {number} code
    * @param {number} transactionID
-   * @param {AsyncIterable<Uint8Array>} iterable
+   * @param {AsyncIterator<Uint8Array>} iterator
    * @param {number} size
    * @param {UploadStreamOptions} [options]
    */
   async _writeDataContainerIterable(
     code,
     transactionID,
-    iterable,
+    iterator,
     size,
-    { signal, onProgress } = {},
+    { signal, onProgress, uploadDeadline } = {},
   ) {
     const header = this._dataContainerHeader(code, transactionID, size);
-    const iterator = iterable[Symbol.asyncIterator]();
     let sent = 0;
     let headerSent = false;
 
@@ -2628,6 +2680,7 @@ class Mtp extends EventTarget {
         iterator,
         signal,
         this.uploadSourceTimeoutMs,
+        uploadDeadline,
       );
       if (done) {
         break;
@@ -2651,7 +2704,7 @@ class Mtp extends EventTarget {
         const first = new Uint8Array(12 + firstLength);
         first.set(header, 0);
         first.set(chunk.subarray(0, firstLength), 12);
-        await this.write(first);
+        await this.write(first, uploadDeadline);
         headerSent = true;
         sent = firstLength;
         onProgress?.(sent);
@@ -2664,7 +2717,7 @@ class Mtp extends EventTarget {
         }
 
         const length = Math.min(chunk.byteLength, this.writeChunkSize);
-        await this.write(chunk.subarray(0, length));
+        await this.write(chunk.subarray(0, length), uploadDeadline);
         sent += length;
         onProgress?.(sent);
         chunk = chunk.subarray(length);
@@ -2675,10 +2728,10 @@ class Mtp extends EventTarget {
       if (signal?.aborted) {
         throw createAbortError();
       }
-      await this.write(header);
+      await this.write(header, uploadDeadline);
     }
     if (sent === size) {
-      await this._endDataPhase(12 + size);
+      await this._endDataPhase(12 + size, uploadDeadline);
     }
 
     return sent;
@@ -2689,37 +2742,48 @@ class Mtp extends EventTarget {
    * packet. Without it some devices keep waiting for more bytes and never send
    * the response. The container length is not enough for those devices.
    */
-  async _endDataPhase(dataPhaseLength) {
+  async _endDataPhase(dataPhaseLength, uploadDeadline) {
     const packetSize = this.usbconfig?.outPacketSize || 512;
     if (
       this.sendZeroLengthPacket &&
       dataPhaseLength > 0 &&
       dataPhaseLength % packetSize === 0
     ) {
-      await this._writeZeroLengthPacket();
+      await this._writeZeroLengthPacket(uploadDeadline);
     }
   }
 
-  async _writeZeroLengthPacket() {
+  async _writeZeroLengthPacket(uploadDeadline = Infinity) {
     if (!this.usbconfig) {
       throw new Error('The MTP device is not ready.');
     }
 
     let result;
     try {
-      result = await withTimeout(
-        Promise.resolve().then(() =>
+      result = await withUploadDeadline(
+        () =>
           this.device.transferOut(this.usbconfig.outEPnum, new Uint8Array(0)),
-        ),
         this.writeTimeoutMs,
         'Timed out while ending the MTP data phase.',
+        uploadDeadline,
       );
     } catch (error) {
-      this._log('warn', 'zero-length packet failed; waiting for the response', {
-        endpoint: this.usbconfig.outEPnum,
-        error,
-      });
+      if (error instanceof UploadDeadlineError) {
+        this.transportHealthy = false;
+      } else {
+        this._log(
+          'warn',
+          'zero-length packet failed; waiting for the response',
+          {
+            endpoint: this.usbconfig.outEPnum,
+            error,
+          },
+        );
+      }
       await this._clearHalt('out', this.usbconfig.outEPnum, error);
+      if (error instanceof UploadDeadlineError) {
+        throw error;
+      }
       return false;
     }
 
@@ -3052,14 +3116,15 @@ class Mtp extends EventTarget {
     return this._enqueue(() => this._getFileNameDirect(objectHandle));
   }
 
-  async _getFileNameDirect(objectHandle) {
+  async _getFileNameDirect(objectHandle, uploadDeadline) {
     const handle = readUint32(objectHandle, 'objectHandle');
 
     return decodeMtpString(
-      await this._executeForDataDirect(CODE.GET_OBJECT_PROP_VALUE, [
-        handle,
-        CODE.OBJECT_FILE_NAME.value,
-      ]),
+      await this._executeForDataDirect(
+        CODE.GET_OBJECT_PROP_VALUE,
+        [handle, CODE.OBJECT_FILE_NAME.value],
+        uploadDeadline,
+      ),
     );
   }
 
@@ -3645,6 +3710,7 @@ class Mtp extends EventTarget {
   }
 
   async _uploadFileDirect(options) {
+    const uploadDeadline = Date.now() + this.uploadDeadlineMs;
     const {
       storageId,
       parentObjectHandle,
@@ -3680,13 +3746,14 @@ class Mtp extends EventTarget {
         dateCreated,
         dateModified,
         signal,
+        uploadDeadline,
       });
 
     if (signal?.aborted) {
       throw createAbortError();
     }
 
-    await this._sendObject(source, { signal, onProgress });
+    await this._sendObject(source, { signal, onProgress, uploadDeadline });
 
     const handle = response.parameters?.[2];
     if (handle) {
@@ -3698,6 +3765,7 @@ class Mtp extends EventTarget {
         storage,
         parent,
         uploadFilename,
+        uploadDeadline,
       ),
       filename: uploadFilename,
     };
@@ -3715,6 +3783,7 @@ class Mtp extends EventTarget {
    * @param {string} [options.dateCreated]
    * @param {string} [options.dateModified]
    * @param {AbortSignal} [options.signal]
+   * @param {number} options.uploadDeadline
    * @returns {Promise<{response: MtpResponse, filename: string}>}
    */
   async _sendObjectInfoForUpload({
@@ -3726,6 +3795,7 @@ class Mtp extends EventTarget {
     dateCreated,
     dateModified,
     signal,
+    uploadDeadline,
   }) {
     let uploadFilename = filename;
 
@@ -3747,12 +3817,12 @@ class Mtp extends EventTarget {
       try {
         const { response } = await this._executeDirect(
           this._command(CODE.SEND_OBJECT_INFO, [storage, parent]),
-          { sendData: info },
+          { sendData: info, uploadDeadline },
         );
         return { response, filename: uploadFilename };
       } catch (error) {
         if (!isGeneralError(error) || attempt === MAX_UPLOAD_NAME_ATTEMPTS) {
-          if (attempt === 1) {
+          if (attempt === 1 || error instanceof UploadDeadlineError) {
             throw error;
           }
           throw new Error(
@@ -3777,7 +3847,7 @@ class Mtp extends EventTarget {
    * @param {{size: number, bytes?: Uint8Array, iterable?: AsyncIterable<Uint8Array>}} source
    * @param {UploadStreamOptions} [options]
    */
-  async _sendObject(source, { signal, onProgress } = {}) {
+  async _sendObject(source, { signal, onProgress, uploadDeadline } = {}) {
     const transactionID = this.transactionID;
 
     this._log('debug', 'command', {
@@ -3788,28 +3858,36 @@ class Mtp extends EventTarget {
       sendDataBytes: source.size,
     });
 
-    await this.write(
-      this.buildContainerPacket(this._command(CODE.SEND_OBJECT)),
-    );
-
     let sent;
+    let iterator;
     try {
+      uploadTimeLeft(uploadDeadline);
+      await this.write(
+        this.buildContainerPacket(this._command(CODE.SEND_OBJECT)),
+        uploadDeadline,
+      );
+
+      iterator = source.iterable?.[Symbol.asyncIterator]();
       sent = source.bytes
         ? await this._writeDataContainer(
             CODE.SEND_OBJECT.value,
             transactionID,
             source.bytes,
-            { signal, onProgress },
+            { signal, onProgress, uploadDeadline },
           )
         : await this._writeDataContainerIterable(
             CODE.SEND_OBJECT.value,
             transactionID,
-            source.iterable,
+            iterator,
             source.size,
-            { signal, onProgress },
+            { signal, onProgress, uploadDeadline },
           );
     } catch (error) {
       this.transportHealthy = false;
+      // An iterator can still be waiting for next() when the upload ends.
+      Promise.resolve()
+        .then(() => iterator?.return?.())
+        .catch(() => {});
       throw error;
     }
 
@@ -3825,6 +3903,7 @@ class Mtp extends EventTarget {
       transactionID,
       Date.now() + this.transferDeadlineMs,
       CODE.SEND_OBJECT.value,
+      uploadDeadline,
     );
     this._log('debug', 'response', {
       code: response.code,
@@ -3838,15 +3917,22 @@ class Mtp extends EventTarget {
     return response;
   }
 
-  async _findHandleByNameDirect(storageId, parentObjectHandle, filename) {
-    const payload = await this._executeForDataDirect(CODE.GET_OBJECT_HANDLES, [
-      storageId,
-      0,
-      parentObjectHandle,
-    ]);
+  async _findHandleByNameDirect(
+    storageId,
+    parentObjectHandle,
+    filename,
+    uploadDeadline,
+  ) {
+    const payload = await this._executeForDataDirect(
+      CODE.GET_OBJECT_HANDLES,
+      [storageId, 0, parentObjectHandle],
+      uploadDeadline,
+    );
 
     for (const handle of decodeUint32List(payload)) {
-      if ((await this._getFileNameDirect(handle)) === filename) {
+      if (
+        (await this._getFileNameDirect(handle, uploadDeadline)) === filename
+      ) {
         return handle;
       }
     }
