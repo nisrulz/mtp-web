@@ -1656,9 +1656,12 @@
 				return null;
 			} catch (error) {
 				lastError = error;
-				await withTimeout(Promise.resolve().then(() => this.device.releaseInterface(candidate.interfaceNumber)), SETUP_TIMEOUT_MS, "Timed out while releasing the MTP interface.").catch(() => {});
+				await this._releaseInterfaceBestEffort(candidate.interfaceNumber);
 			}
 			return lastError;
+		}
+		_releaseInterfaceBestEffort(interfaceNumber) {
+			return withTimeout(Promise.resolve().then(() => this.device.releaseInterface(interfaceNumber)), SETUP_TIMEOUT_MS, "Timed out while releasing the MTP interface.").catch(() => {});
 		}
 		_emitError(error) {
 			this.lastError = error;
@@ -3013,7 +3016,7 @@
 			}
 			try {
 				if (this.device?.opened) {
-					if (this.usbconfig) await withTimeout(Promise.resolve().then(() => this.device.releaseInterface(this.usbconfig.interfaceNumber)), SETUP_TIMEOUT_MS, "Timed out while releasing the MTP interface.").catch(() => {});
+					if (this.usbconfig) await this._releaseInterfaceBestEffort(this.usbconfig.interfaceNumber);
 					await withTimeout(Promise.resolve().then(() => this.device.close()), SETUP_TIMEOUT_MS, "Timed out while closing the MTP device.").catch(() => {});
 				}
 			} finally {

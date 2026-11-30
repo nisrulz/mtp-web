@@ -972,17 +972,21 @@ export default class Mtp extends EventTarget {
         return null;
       } catch (error) {
         lastError = error;
-        await withTimeout(
-          Promise.resolve().then(() =>
-            this.device.releaseInterface(candidate.interfaceNumber),
-          ),
-          SETUP_TIMEOUT_MS,
-          'Timed out while releasing the MTP interface.',
-        ).catch(() => {});
+        await this._releaseInterfaceBestEffort(candidate.interfaceNumber);
       }
     }
 
     return lastError;
+  }
+
+  _releaseInterfaceBestEffort(interfaceNumber) {
+    return withTimeout(
+      Promise.resolve().then(() =>
+        this.device.releaseInterface(interfaceNumber),
+      ),
+      SETUP_TIMEOUT_MS,
+      'Timed out while releasing the MTP interface.',
+    ).catch(() => {});
   }
 
   _emitError(error) {
@@ -3177,13 +3181,9 @@ export default class Mtp extends EventTarget {
     try {
       if (this.device?.opened) {
         if (this.usbconfig) {
-          await withTimeout(
-            Promise.resolve().then(() =>
-              this.device.releaseInterface(this.usbconfig.interfaceNumber),
-            ),
-            SETUP_TIMEOUT_MS,
-            'Timed out while releasing the MTP interface.',
-          ).catch(() => {});
+          await this._releaseInterfaceBestEffort(
+            this.usbconfig.interfaceNumber,
+          );
         }
         await withTimeout(
           Promise.resolve().then(() => this.device.close()),
