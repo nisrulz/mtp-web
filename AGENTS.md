@@ -47,9 +47,10 @@ Inside `src/mtp.js`:
 
 - `_execute()`: queues one command. `_executeDirect()` runs the command, data and
   response phases and checks the transaction ID.
-- `buildContainerPacket()`, `_writeDataContainer()` and `_writeChunks()`:
-  outbound containers and 64 KiB chunking.
-- `read()`, `readData()` and `_readResponse()`: inbound buffers and phases.
+- `buildContainerPacket()` and `_writeDataPayload()`: outbound container
+  framing and USB chunking.
+- `read()` assembles inbound containers. `readData()` and `_readResponse()`
+  share `_readNonEventContainer()` to enforce the event limit.
 - `encode*` and `decode*`: pure datasets and property lists.
 - `normalizeBytes()`: `ArrayBuffer` and typed-array conversion.
 

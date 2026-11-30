@@ -144,6 +144,7 @@ const COMMAND_BLOCK = 1;
 const DATA_BLOCK = 2;
 const RESPONSE_BLOCK = 3;
 const EVENT_BLOCK = 4;
+const CONTAINER_HEADER_BYTES = 12;
 
 // Give up instead of hanging forever if the device stops answering.
 const DEFAULT_READ_TIMEOUT_MS = 30000;
@@ -471,7 +472,7 @@ function writeContainerHeader(view, length, type, code, transactionId) {
  */
 function buildContainerPacket(transactionId, container) {
   const payload = container.payload ?? [];
-  const packetLength = 12 + payload.length * 4;
+  const packetLength = CONTAINER_HEADER_BYTES + payload.length * 4;
   const buf = new ArrayBuffer(packetLength);
   const bytes = new DataView(buf);
 
@@ -484,7 +485,7 @@ function buildContainerPacket(transactionId, container) {
   );
 
   payload.forEach((element, index) => {
-    bytes.setUint32(12 + index * 4, element >>> 0, true);
+    bytes.setUint32(CONTAINER_HEADER_BYTES + index * 4, element >>> 0, true);
   });
 
   return buf;
@@ -500,14 +501,14 @@ function parseContainerPacket(bytes, length) {
   if (!(bytes instanceof DataView)) {
     throw new TypeError('parseContainerPacket expects a DataView');
   }
-  if (bytes.byteLength < 12) {
+  if (bytes.byteLength < CONTAINER_HEADER_BYTES) {
     throw new RangeError(
       `MTP container is too short: ${bytes.byteLength} bytes`,
     );
   }
 
   const containerLength = bytes.getUint32(0, true);
-  if (containerLength < 12) {
+  if (containerLength < CONTAINER_HEADER_BYTES) {
     throw new RangeError(`Invalid MTP container length: ${containerLength}`);
   }
 
@@ -520,7 +521,7 @@ function parseContainerPacket(bytes, length) {
   const codeValue = bytes.getUint16(6, true);
   const parameters = [];
 
-  for (let offset = 12; offset + 4 <= end; offset += 4) {
+  for (let offset = CONTAINER_HEADER_BYTES; offset + 4 <= end; offset += 4) {
     parameters.push(bytes.getUint32(offset, true));
   }
 
@@ -531,7 +532,10 @@ function parseContainerPacket(bytes, length) {
     codeValue,
     transactionID: bytes.getUint32(8, true),
     length: containerLength,
-    payload: bytes.buffer.slice(bytes.byteOffset + 12, bytes.byteOffset + end),
+    payload: bytes.buffer.slice(
+      bytes.byteOffset + CONTAINER_HEADER_BYTES,
+      bytes.byteOffset + end,
+    ),
     parameters,
   };
 }
@@ -544,23 +548,7 @@ function parseContainerPacket(bytes, length) {
  */
 function decodeMtpString(input) {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
-  if (bytes.byteLength === 0) {
-    return '';
-  }
-
-  const declared = bytes[0];
-  if (declared === 0) {
-    return '';
-  }
-
-  // The count includes the terminating NUL, which is not part of the value.
-  const available = Math.floor((bytes.byteLength - 1) / 2);
-  const chars = Math.min(Math.max(declared - 1, 0), available);
-  if (chars === 0) {
-    return '';
-  }
-
-  return new TextDecoder('utf-16le').decode(bytes.subarray(1, 1 + chars * 2));
+  return readMtpStringAt(bytes, 0).text;
 }
 
 const MAX_STRING_LENGTH = 254;
@@ -646,47 +634,72 @@ function readMtpStringAt(bytes, offset) {
     return { text: '', offset };
   }
 
-  const declared = bytes[offset];
-  if (declared === 0) {
-    return { text: '', offset: offset + 1 };
+  const declaredUnits = bytes[offset];
+  const textOffset = offset + 1;
+  if (declaredUnits === 0) {
+    return { text: '', offset: textOffset };
   }
 
-  const available = Math.floor((bytes.byteLength - offset - 1) / 2);
-  const chars = Math.min(declared - 1, available);
+  const availableUnits = Math.floor((bytes.byteLength - textOffset) / 2);
+  // The count includes the terminating NUL, which is not part of the value.
+  const textUnits = Math.min(declaredUnits - 1, availableUnits);
   const text =
-    chars > 0
+    textUnits > 0
       ? new TextDecoder('utf-16le').decode(
-          bytes.subarray(offset + 1, offset + 1 + chars * 2),
+          bytes.subarray(textOffset, textOffset + textUnits * 2),
         )
       : '';
 
-  return { text, offset: offset + 1 + declared * 2 };
+  return { text, offset: textOffset + declaredUnits * 2 };
 }
 
-function readCountedArray(bytes, view, offset, width) {
-  if (offset + 4 > bytes.byteLength) {
-    throw new RangeError('The DeviceInfo dataset is too short.');
+/**
+ * @param {DataView} view
+ * @param {number} offset
+ * @param {2|4} elementSize Bytes per element after the UINT32 count.
+ * @param {string} [truncatedMessage] Error for an incomplete list. Omit to read the available elements.
+ */
+function readCountedUnsignedList(view, offset, elementSize, truncatedMessage) {
+  const valuesOffset = offset + 4;
+  if (valuesOffset > view.byteLength) {
+    if (truncatedMessage) {
+      throw new RangeError(truncatedMessage);
+    }
+    return { values: [], offset };
   }
 
-  const count = view.getUint32(offset, true);
-  offset += 4;
-
-  const available = Math.floor((bytes.byteLength - offset) / width);
-  if (count > available) {
-    throw new RangeError('The DeviceInfo dataset is too short.');
+  const declaredCount = view.getUint32(offset, true);
+  const availableCount = Math.floor(
+    (view.byteLength - valuesOffset) / elementSize,
+  );
+  if (declaredCount > availableCount && truncatedMessage) {
+    throw new RangeError(truncatedMessage);
   }
 
+  const count = Math.min(declaredCount, availableCount);
   const values = [];
-
   for (let index = 0; index < count; index += 1) {
+    const valueOffset = valuesOffset + index * elementSize;
     values.push(
-      width === 4
-        ? view.getUint32(offset + index * 4, true)
-        : view.getUint16(offset + index * 2, true),
+      elementSize === 2
+        ? view.getUint16(valueOffset, true)
+        : view.getUint32(valueOffset, true),
     );
   }
 
-  return { values, offset: offset + count * width };
+  return { values, offset: valuesOffset + count * elementSize };
+}
+
+const DEVICE_INFO_TOO_SHORT = 'The DeviceInfo dataset is too short.';
+
+function readDeviceInfoCodeList(view, offset) {
+  return readCountedUnsignedList(view, offset, 2, DEVICE_INFO_TOO_SHORT);
+}
+
+function decodeCountedUnsignedList(input, elementSize) {
+  const bytes = normalizeBytes(input);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  return readCountedUnsignedList(view, 0, elementSize).values;
 }
 
 /**
@@ -716,21 +729,21 @@ function decodeDeviceInfo(input) {
   offset = description.offset;
 
   if (offset + 2 > bytes.byteLength) {
-    throw new RangeError('The DeviceInfo dataset is too short.');
+    throw new RangeError(DEVICE_INFO_TOO_SHORT);
   }
 
   const functionalMode = view.getUint16(offset, true);
   offset += 2;
 
-  const operations = readCountedArray(bytes, view, offset, 2);
+  const operations = readDeviceInfoCodeList(view, offset);
   offset = operations.offset;
-  const events = readCountedArray(bytes, view, offset, 2);
+  const events = readDeviceInfoCodeList(view, offset);
   offset = events.offset;
-  const properties = readCountedArray(bytes, view, offset, 2);
+  const properties = readDeviceInfoCodeList(view, offset);
   offset = properties.offset;
-  const captureFormats = readCountedArray(bytes, view, offset, 2);
+  const captureFormats = readDeviceInfoCodeList(view, offset);
   offset = captureFormats.offset;
-  const imageFormats = readCountedArray(bytes, view, offset, 2);
+  const imageFormats = readDeviceInfoCodeList(view, offset);
 
   offset = imageFormats.offset;
 
@@ -1365,21 +1378,7 @@ function decodeObjectPropDesc(input) {
 
 /** Decode a data payload that holds a uint32 count and that many uint16s. */
 function decodeUint16List(input) {
-  const bytes = normalizeBytes(input);
-  if (bytes.byteLength < 4) {
-    return [];
-  }
-
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const count = view.getUint32(0, true);
-  const available = Math.floor((bytes.byteLength - 4) / 2);
-  const out = [];
-
-  for (let i = 0; i < Math.min(count, available); i += 1) {
-    out.push(view.getUint16(4 + i * 2, true));
-  }
-
-  return out;
+  return decodeCountedUnsignedList(input, 2);
 }
 
 /** Encode a uint32 count followed by that many uint32s. */
@@ -1487,21 +1486,7 @@ function decodeObjectPropList(input) {
 
 /** Decode a data payload that holds a uint32 count and that many uint32s. */
 function decodeUint32List(input) {
-  const bytes = normalizeBytes(input);
-  if (bytes.byteLength < 4) {
-    return [];
-  }
-
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const count = view.getUint32(0, true);
-  const available = Math.floor((bytes.byteLength - 4) / 4);
-  const out = [];
-
-  for (let i = 0; i < Math.min(count, available); i += 1) {
-    out.push(view.getUint32(4 + i * 4, true));
-  }
-
-  return out;
+  return decodeCountedUnsignedList(input, 4);
 }
 
 /**
@@ -1646,7 +1631,7 @@ class Mtp extends EventTarget {
       DEFAULT_MAX_CONTAINER_LENGTH,
       'maxContainerLength',
     );
-    if (this.maxContainerLength < 12) {
+    if (this.maxContainerLength < CONTAINER_HEADER_BYTES) {
       throw new RangeError('maxContainerLength must be at least 12 bytes.');
     }
     this.readTimeoutMs = positiveInteger(
@@ -1686,7 +1671,7 @@ class Mtp extends EventTarget {
       DEFAULT_WRITE_CHUNK_SIZE,
       'writeChunkSize',
     );
-    if (this.writeChunkSize < 13) {
+    if (this.writeChunkSize <= CONTAINER_HEADER_BYTES) {
       throw new RangeError('writeChunkSize must be at least 13 bytes.');
     }
     this.sendZeroLengthPacket = Boolean(settings.sendZeroLengthPacket);
@@ -1710,8 +1695,8 @@ class Mtp extends EventTarget {
 
     // Incoming bytes are buffered here because a single USB transfer can
     // contain more than one MTP container (or half of one).
-    this._rxBuffer = new Uint8Array(0);
-    this._rxLength = 0;
+    this._receiveBuffer = new Uint8Array(0);
+    this._bufferedByteCount = 0;
 
     // Attach the rejection handler immediately: consumers use the `error`
     // event, but `ready` stays awaitable for anyone who prefers promises.
@@ -1864,7 +1849,7 @@ class Mtp extends EventTarget {
 
     this.transportHealthy = false;
     this.sessionOpen = false;
-    this._resetReader();
+    this._clearReceiveBuffer();
     this.transactionID = 0;
     this.partialOrder = null;
     this.partialState = 'unknown';
@@ -1908,7 +1893,7 @@ class Mtp extends EventTarget {
 
     this.sessionOpen = false;
     this.transportHealthy = false;
-    this._resetReader();
+    this._clearReceiveBuffer();
     this._log('info', 'USB device reset complete');
   }
 
@@ -2147,56 +2132,63 @@ class Mtp extends EventTarget {
     return parseContainerPacket(bytes, length);
   }
 
-  _append(chunk) {
-    const needed = this._rxLength + chunk.byteLength;
-    if (needed > this._rxBuffer.byteLength) {
-      let capacity = Math.max(this._rxBuffer.byteLength, 1024);
-      while (capacity < needed) {
+  _appendReceivedBytes(chunk) {
+    const requiredCapacity = this._bufferedByteCount + chunk.byteLength;
+    if (requiredCapacity > this._receiveBuffer.byteLength) {
+      let capacity = Math.max(this._receiveBuffer.byteLength, 1024);
+      while (capacity < requiredCapacity) {
         capacity *= 2;
       }
-      const next = new Uint8Array(capacity);
-      next.set(this._rxBuffer.subarray(0, this._rxLength));
-      this._rxBuffer = next;
+      const expandedBuffer = new Uint8Array(capacity);
+      expandedBuffer.set(
+        this._receiveBuffer.subarray(0, this._bufferedByteCount),
+      );
+      this._receiveBuffer = expandedBuffer;
     }
-    this._rxBuffer.set(chunk, this._rxLength);
-    this._rxLength = needed;
+    this._receiveBuffer.set(chunk, this._bufferedByteCount);
+    this._bufferedByteCount = requiredCapacity;
   }
 
-  _take(count) {
-    const out = this._rxBuffer.slice(0, count);
-    const remaining = this._rxLength - count;
+  _consumeReceivedBytes(byteCount) {
+    const bytes = this._receiveBuffer.slice(0, byteCount);
+    const remaining = this._bufferedByteCount - byteCount;
 
     if (remaining === 0) {
       // Release the buffer's capacity; a large read should not pin memory
       // for the rest of the session.
-      this._resetReader();
+      this._clearReceiveBuffer();
     } else {
-      this._rxBuffer.copyWithin(0, count, this._rxLength);
-      this._rxLength = remaining;
+      this._receiveBuffer.copyWithin(0, byteCount, this._bufferedByteCount);
+      this._bufferedByteCount = remaining;
     }
 
-    return out;
+    return bytes;
   }
 
-  _resetReader() {
-    this._rxBuffer = new Uint8Array(0);
-    this._rxLength = 0;
+  _clearReceiveBuffer() {
+    this._receiveBuffer = new Uint8Array(0);
+    this._bufferedByteCount = 0;
   }
 
-  async _readExactly(count, deadline, uploadDeadline = Infinity) {
+  async _fillReceiveBuffer(
+    requiredByteCount,
+    deadline,
+    uploadDeadline = Infinity,
+  ) {
     if (!this.usbconfig) {
       throw new Error('The MTP device is not ready.');
     }
 
-    let idleRounds = 0;
+    const emptyPacketWaitMs = 10;
+    let emptyPacketCount = 0;
 
-    while (this._rxLength < count) {
+    while (this._bufferedByteCount < requiredByteCount) {
       if (Date.now() >= deadline) {
         this.transportHealthy = false;
         this._log('error', 'usb read deadline exceeded', {
           endpoint: this.usbconfig.inEPnum,
-          wanted: count,
-          buffered: this._rxLength,
+          wanted: requiredByteCount,
+          buffered: this._bufferedByteCount,
         });
         throw new Error('MTP transfer deadline exceeded.');
       }
@@ -2217,7 +2209,7 @@ class Mtp extends EventTarget {
         this.transportHealthy = false;
         this._log('error', 'usb read failed', {
           endpoint: this.usbconfig.inEPnum,
-          wanted: count,
+          wanted: requiredByteCount,
           error,
         });
         await this._clearHalt('in', this.usbconfig.inEPnum, error);
@@ -2241,34 +2233,40 @@ class Mtp extends EventTarget {
           endpoint: this.usbconfig.inEPnum,
           bytes: result.data.byteLength,
         });
-        this._append(toUint8Array(result.data));
-        idleRounds = 0;
+        this._appendReceivedBytes(toUint8Array(result.data));
+        emptyPacketCount = 0;
         continue;
       }
 
       // An empty packet is normal while the device is still preparing data,
       // but a device that never answers should not hang the caller forever.
-      idleRounds += 1;
-      if (idleRounds * 10 >= this.readTimeoutMs) {
+      emptyPacketCount += 1;
+      if (emptyPacketCount * emptyPacketWaitMs >= this.readTimeoutMs) {
         this.transportHealthy = false;
         throw new Error('Timed out waiting for data from the MTP device.');
       }
-      await delay(Math.min(10, Math.max(0, uploadDeadline - Date.now())));
+      await delay(
+        Math.min(emptyPacketWaitMs, Math.max(0, uploadDeadline - Date.now())),
+      );
     }
   }
 
   /** Read exactly one complete MTP container. */
   async read(deadline = Date.now() + this.transferDeadlineMs, uploadDeadline) {
-    await this._readExactly(12, deadline, uploadDeadline);
+    await this._fillReceiveBuffer(
+      CONTAINER_HEADER_BYTES,
+      deadline,
+      uploadDeadline,
+    );
 
     const header = new DataView(
-      this._rxBuffer.buffer,
-      this._rxBuffer.byteOffset,
-      12,
+      this._receiveBuffer.buffer,
+      this._receiveBuffer.byteOffset,
+      CONTAINER_HEADER_BYTES,
     );
     const containerLength = header.getUint32(0, true);
 
-    if (containerLength < 12) {
+    if (containerLength < CONTAINER_HEADER_BYTES) {
       this.transportHealthy = false;
       throw new Error(`Invalid MTP container length: ${containerLength}`);
     }
@@ -2280,9 +2278,9 @@ class Mtp extends EventTarget {
       );
     }
 
-    await this._readExactly(containerLength, deadline, uploadDeadline);
+    await this._fillReceiveBuffer(containerLength, deadline, uploadDeadline);
 
-    const bytes = this._take(containerLength);
+    const bytes = this._consumeReceivedBytes(containerLength);
     try {
       return parseContainerPacket(
         new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
@@ -2294,16 +2292,24 @@ class Mtp extends EventTarget {
     }
   }
 
-  _countEventBlock(count) {
-    const next = count + 1;
-    if (next > this.maxEventBlocks) {
-      this.transportHealthy = false;
-      throw new Error(
-        `Too many event blocks from the MTP device ` +
-          `(limit ${this.maxEventBlocks}).`,
-      );
+  async _readNonEventContainer(deadline, uploadDeadline) {
+    let skippedEvents = 0;
+
+    for (;;) {
+      const container = await this.read(deadline, uploadDeadline);
+      if (container.typeValue !== EVENT_BLOCK) {
+        return container;
+      }
+
+      skippedEvents += 1;
+      if (skippedEvents > this.maxEventBlocks) {
+        this.transportHealthy = false;
+        throw new Error(
+          `Too many event blocks from the MTP device ` +
+            `(limit ${this.maxEventBlocks}).`,
+        );
+      }
     }
-    return next;
   }
 
   /**
@@ -2315,66 +2321,54 @@ class Mtp extends EventTarget {
    */
   async readData(
     deadline = Date.now() + this.transferDeadlineMs,
-    operation,
+    operationCode,
     uploadDeadline,
   ) {
-    let eventBlocks = 0;
-
-    for (;;) {
-      const container = await this.read(deadline, uploadDeadline);
-
-      if (container.typeValue === EVENT_BLOCK) {
-        eventBlocks = this._countEventBlock(eventBlocks);
-        continue;
-      }
-      if (container.typeValue === DATA_BLOCK) {
-        return container;
-      }
-      if (container.typeValue === RESPONSE_BLOCK) {
-        if (container.codeValue !== CODE.OK.value) {
-          throw new MtpResponseError(container, operation);
-        }
-        return container;
-      }
-
-      this.transportHealthy = false;
-      throw new Error(
-        `Unexpected MTP container${operationLabel(operation)}: ${container.type}`,
-      );
+    const container = await this._readNonEventContainer(
+      deadline,
+      uploadDeadline,
+    );
+    if (container.typeValue === DATA_BLOCK) {
+      return container;
     }
+    if (container.typeValue === RESPONSE_BLOCK) {
+      if (container.codeValue !== CODE.OK.value) {
+        throw new MtpResponseError(container, operationCode);
+      }
+      return container;
+    }
+
+    this.transportHealthy = false;
+    throw new Error(
+      `Unexpected MTP container${operationLabel(operationCode)}: ${container.type}`,
+    );
   }
 
   async _readResponse(
     transactionID,
     deadline = Date.now() + this.transferDeadlineMs,
-    operation,
+    operationCode,
     uploadDeadline,
   ) {
-    let eventBlocks = 0;
-
-    for (;;) {
-      const container = await this.read(deadline, uploadDeadline);
-
-      if (container.typeValue === EVENT_BLOCK) {
-        eventBlocks = this._countEventBlock(eventBlocks);
-        continue;
-      }
-      if (container.typeValue !== RESPONSE_BLOCK) {
-        this.transportHealthy = false;
-        throw new Error(
-          `Expected a response block, received ${container.type}` +
-            `${operationLabel(operation)}.`,
-        );
-      }
-      if (container.transactionID !== transactionID) {
-        this.transportHealthy = false;
-        throw new Error(
-          `Unexpected transaction ID ${container.transactionID} ` +
-            `(expected ${transactionID})${operationLabel(operation)}.`,
-        );
-      }
-      return container;
+    const response = await this._readNonEventContainer(
+      deadline,
+      uploadDeadline,
+    );
+    if (response.typeValue !== RESPONSE_BLOCK) {
+      this.transportHealthy = false;
+      throw new Error(
+        `Expected a response block, received ${response.type}` +
+          `${operationLabel(operationCode)}.`,
+      );
     }
+    if (response.transactionID !== transactionID) {
+      this.transportHealthy = false;
+      throw new Error(
+        `Unexpected transaction ID ${response.transactionID} ` +
+          `(expected ${transactionID})${operationLabel(operationCode)}.`,
+      );
+    }
+    return response;
   }
 
   /**
@@ -2440,21 +2434,24 @@ class Mtp extends EventTarget {
   ) {
     uploadTimeLeft(uploadDeadline);
     const transactionID = this.transactionID;
+    const operationCode = container.code;
+    const operationName = findName(CODE, operationCode);
+    const outboundData = sendData == null ? null : normalizeBytes(sendData);
     this._log('debug', 'command', {
-      code: findName(CODE, container.code),
+      code: operationName,
       transactionID,
       parameters: container.payload ?? [],
       expectsData: expectData,
-      sendDataBytes: sendData == null ? 0 : normalizeBytes(sendData).byteLength,
+      sendDataBytes: outboundData?.byteLength ?? 0,
     });
 
     await this.write(this.buildContainerPacket(container), uploadDeadline);
 
-    if (sendData != null) {
+    if (outboundData != null) {
       await this._writeDataContainer(
-        container.code,
+        operationCode,
         transactionID,
-        normalizeBytes(sendData),
+        outboundData,
         { uploadDeadline },
       );
     }
@@ -2462,31 +2459,32 @@ class Mtp extends EventTarget {
     // Start the response deadline after the request and its data have gone out.
     // A large property list must not consume the time reserved for the reply.
     const deadline = Date.now() + this.transferDeadlineMs;
-    let received = null;
-    if (expectData) {
-      received = await this.readData(deadline, container.code, uploadDeadline);
-      if (received.transactionID !== transactionID) {
-        this.transportHealthy = false;
-        throw new Error(
-          received.typeValue === DATA_BLOCK
-            ? `Unexpected data-block transaction ID ${received.transactionID} ` +
-                `(expected ${transactionID}).`
-            : `Unexpected transaction ID ${received.transactionID} ` +
-                `(expected ${transactionID}).`,
-        );
-      }
+    const firstContainer = expectData
+      ? await this.readData(deadline, operationCode, uploadDeadline)
+      : null;
+    if (firstContainer && firstContainer.transactionID !== transactionID) {
+      this.transportHealthy = false;
+      const idLabel =
+        firstContainer.typeValue === DATA_BLOCK
+          ? 'data-block transaction ID'
+          : 'transaction ID';
+      throw new Error(
+        `Unexpected ${idLabel} ${firstContainer.transactionID} ` +
+          `(expected ${transactionID}).`,
+      );
     }
 
     const response =
-      received?.typeValue === RESPONSE_BLOCK
-        ? received
+      firstContainer?.typeValue === RESPONSE_BLOCK
+        ? firstContainer
         : await this._readResponse(
             transactionID,
             deadline,
-            container.code,
+            operationCode,
             uploadDeadline,
           );
-    const data = received?.typeValue === DATA_BLOCK ? received : null;
+    const data =
+      firstContainer?.typeValue === DATA_BLOCK ? firstContainer : null;
     this._log('debug', 'response', {
       code: response.code,
       codeValue: response.codeValue,
@@ -2498,33 +2496,43 @@ class Mtp extends EventTarget {
 
     if (!accepted) {
       this._log('error', 'command failed', {
-        code: findName(CODE, container.code),
+        code: operationName,
         response: response.code,
         responseCode: response.codeValue,
       });
-      throw new MtpResponseError(response, container.code);
+      throw new MtpResponseError(response, operationCode);
     }
 
     return { data, response };
   }
 
-  _command(code, payload = []) {
-    return { type: COMMAND_BLOCK, code: code.value, payload };
+  _command(code, parameters = []) {
+    return { type: COMMAND_BLOCK, code: code.value, payload: parameters };
   }
 
-  async _executeForData(code, payload = []) {
-    const { data } = await this._execute(this._command(code, payload), {
+  async _executeForData(code, parameters = []) {
+    const { data } = await this._execute(this._command(code, parameters), {
       expectData: true,
     });
-    return data ? data.payload : new ArrayBuffer(0);
+    return this._dataPayloadOrEmpty(data);
   }
 
-  async _executeForDataDirect(code, payload = [], uploadDeadline) {
-    const { data } = await this._executeDirect(this._command(code, payload), {
-      expectData: true,
-      uploadDeadline,
-    });
-    return data ? data.payload : new ArrayBuffer(0);
+  async _executeForDataDirect(code, parameters = [], uploadDeadline) {
+    const { data } = await this._executeDirect(
+      this._command(code, parameters),
+      {
+        expectData: true,
+        uploadDeadline,
+      },
+    );
+    return this._dataPayloadOrEmpty(data);
+  }
+
+  _dataPayloadOrEmpty(dataContainer) {
+    // The receive buffer always uses a plain ArrayBuffer.
+    return dataContainer
+      ? /** @type {ArrayBuffer} */ (dataContainer.payload)
+      : new ArrayBuffer(0);
   }
 
   async _executeForResponse(code, payload = [], options = {}) {
@@ -2598,10 +2606,10 @@ class Mtp extends EventTarget {
   }
 
   _dataContainerHeader(code, transactionID, payloadLength) {
-    const header = new Uint8Array(12);
+    const header = new Uint8Array(CONTAINER_HEADER_BYTES);
     writeContainerHeader(
       new DataView(header.buffer),
-      12 + payloadLength,
+      CONTAINER_HEADER_BYTES + payloadLength,
       DATA_BLOCK,
       code,
       transactionID,
@@ -2610,9 +2618,7 @@ class Mtp extends EventTarget {
   }
 
   /**
-   * Write one data container. The header and the first payload bytes go out in
-   * one transfer. Some devices treat a header-only short transfer as the end of
-   * the data phase and then reject the payload.
+   * Write one data container from a byte buffer.
    * @param {number} code
    * @param {number} transactionID
    * @param {Uint8Array} bytes
@@ -2629,37 +2635,28 @@ class Mtp extends EventTarget {
       transactionID,
       bytes.byteLength,
     );
-    let sent = 0;
+    let bytesSent = 0;
 
     if (bytes.byteLength === 0) {
       await this.write(header, uploadDeadline);
     } else {
-      const firstLength = Math.min(bytes.byteLength, this.writeChunkSize - 12);
       if (signal?.aborted) {
         throw createAbortError();
       }
 
-      const first = new Uint8Array(12 + firstLength);
-      first.set(header, 0);
-      first.set(bytes.subarray(0, firstLength), 12);
-      await this.write(first, uploadDeadline);
-      sent = firstLength;
-      onProgress?.(sent);
-
-      while (sent < bytes.byteLength) {
-        if (signal?.aborted) {
-          throw createAbortError();
-        }
-
-        const end = Math.min(sent + this.writeChunkSize, bytes.byteLength);
-        await this.write(bytes.subarray(sent, end), uploadDeadline);
-        sent = end;
-        onProgress?.(sent);
-      }
+      bytesSent = await this._writeDataPayload(bytes, {
+        header,
+        signal,
+        onProgress,
+        uploadDeadline,
+      });
     }
 
-    await this._endDataPhase(12 + bytes.byteLength, uploadDeadline);
-    return sent;
+    await this._endDataPhase(
+      CONTAINER_HEADER_BYTES + bytes.byteLength,
+      uploadDeadline,
+    );
+    return bytesSent;
   }
 
   /**
@@ -2676,9 +2673,8 @@ class Mtp extends EventTarget {
     size,
     { signal, onProgress, uploadDeadline } = {},
   ) {
-    const header = this._dataContainerHeader(code, transactionID, size);
-    let sent = 0;
-    let headerSent = false;
+    let pendingHeader = this._dataContainerHeader(code, transactionID, size);
+    let bytesSent = 0;
 
     for (;;) {
       if (signal?.aborted) {
@@ -2695,55 +2691,84 @@ class Mtp extends EventTarget {
         break;
       }
 
-      let chunk = normalizeBytes(value);
+      const chunk = normalizeBytes(value);
       if (chunk.byteLength === 0) {
         continue;
       }
-      if (sent + chunk.byteLength > size) {
+      if (bytesSent + chunk.byteLength > size) {
         throw new RangeError(
           `Upload data exceeds the declared size of ${size} bytes.`,
         );
       }
 
-      if (!headerSent) {
-        const firstLength = Math.min(
-          chunk.byteLength,
-          this.writeChunkSize - 12,
-        );
-        const first = new Uint8Array(12 + firstLength);
-        first.set(header, 0);
-        first.set(chunk.subarray(0, firstLength), 12);
-        await this.write(first, uploadDeadline);
-        headerSent = true;
-        sent = firstLength;
-        onProgress?.(sent);
-        chunk = chunk.subarray(firstLength);
-      }
-
-      while (chunk.byteLength > 0) {
-        if (signal?.aborted) {
-          throw createAbortError();
-        }
-
-        const length = Math.min(chunk.byteLength, this.writeChunkSize);
-        await this.write(chunk.subarray(0, length), uploadDeadline);
-        sent += length;
-        onProgress?.(sent);
-        chunk = chunk.subarray(length);
-      }
+      bytesSent = await this._writeDataPayload(chunk, {
+        header: pendingHeader,
+        bytesSent,
+        signal,
+        onProgress,
+        uploadDeadline,
+      });
+      pendingHeader = undefined;
     }
 
-    if (!headerSent) {
+    if (pendingHeader) {
       if (signal?.aborted) {
         throw createAbortError();
       }
-      await this.write(header, uploadDeadline);
+      await this.write(pendingHeader, uploadDeadline);
     }
-    if (sent === size) {
-      await this._endDataPhase(12 + size, uploadDeadline);
+    if (bytesSent === size) {
+      await this._endDataPhase(CONTAINER_HEADER_BYTES + size, uploadDeadline);
     }
 
-    return sent;
+    return bytesSent;
+  }
+
+  /**
+   * @param {Uint8Array} payload
+   * @param {UploadStreamOptions & {header?: Uint8Array, bytesSent?: number}} options
+   */
+  async _writeDataPayload(
+    payload,
+    { header, bytesSent = 0, signal, onProgress, uploadDeadline },
+  ) {
+    let offset = 0;
+
+    if (header) {
+      // Some devices treat a short transfer that contains only the header
+      // as the end of the data phase.
+      const firstPayloadLength = Math.min(
+        payload.byteLength,
+        this.writeChunkSize - CONTAINER_HEADER_BYTES,
+      );
+      const firstPacket = new Uint8Array(
+        CONTAINER_HEADER_BYTES + firstPayloadLength,
+      );
+      firstPacket.set(header);
+      firstPacket.set(
+        payload.subarray(0, firstPayloadLength),
+        CONTAINER_HEADER_BYTES,
+      );
+      await this.write(firstPacket, uploadDeadline);
+      offset = firstPayloadLength;
+      onProgress?.(bytesSent + offset);
+    }
+
+    while (offset < payload.byteLength) {
+      if (signal?.aborted) {
+        throw createAbortError();
+      }
+
+      const chunkEnd = Math.min(
+        offset + this.writeChunkSize,
+        payload.byteLength,
+      );
+      await this.write(payload.subarray(offset, chunkEnd), uploadDeadline);
+      offset = chunkEnd;
+      onProgress?.(bytesSent + offset);
+    }
+
+    return bytesSent + offset;
   }
 
   /**
@@ -3153,7 +3178,8 @@ class Mtp extends EventTarget {
       DEFAULT_DOWNLOAD_CHUNK_SIZE,
       'chunkSize',
     );
-    const maxChunkSize = Math.min(0xffffffff, this.maxContainerLength) - 12;
+    const maxChunkSize =
+      Math.min(0xffffffff, this.maxContainerLength) - CONTAINER_HEADER_BYTES;
     if (chunkSize > maxChunkSize) {
       throw new RangeError(`chunkSize must not exceed ${maxChunkSize} bytes.`);
     }
@@ -4017,7 +4043,7 @@ class Mtp extends EventTarget {
       this.device = null;
       this.usbconfig = null;
       this.sessionOpen = false;
-      this._resetReader();
+      this._clearReceiveBuffer();
       this.state = 'closed';
       this.dispatchEvent(new Event('close'));
     }

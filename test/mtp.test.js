@@ -3399,21 +3399,22 @@ test('getThumb returns an empty array when the device sends no data phase', asyn
   assert.deepEqual(commandParameters(device, 1), [7]);
 });
 
-test('streaming upload writes chunks in order and reports progress', async () => {
+test('streaming upload splits source chunks and reports bytes sent', async () => {
   const stream = concatBytes([
     response(OK, 0),
     response(OK, 1, [0x00010001, 0xffffffff, 77]),
     response(OK, 2),
   ]);
   const device = new FakeDevice(stream);
-  const mtp = new Mtp(0x1234, 0x5678, device);
+  const mtp = new Mtp(0x1234, 0x5678, device, { writeChunkSize: 16 });
   await mtp.ready;
   await mtp.openSession();
 
   const progress = [];
+  const payload = Uint8Array.from({ length: 22 }, (_, index) => index + 1);
   async function* source() {
-    yield Uint8Array.of(1, 2);
-    yield Uint8Array.of(3);
+    yield payload.subarray(0, 21);
+    yield payload.subarray(21);
   }
 
   const handle = await mtp.uploadFile({
@@ -3421,24 +3422,36 @@ test('streaming upload writes chunks in order and reports progress', async () =>
     parentObjectHandle: 0xffffffff,
     filename: 'stream.bin',
     data: source(),
-    size: 3,
+    size: payload.byteLength,
     onProgress: sent => progress.push(sent),
   });
 
   assert.equal(handle, 77);
-  assert.deepEqual(progress, [2, 3]);
+  assert.deepEqual(progress, [4, 20, 21, 22]);
 
-  const dataHeader = new DataView(
-    device.writes[4].bytes.buffer,
-    device.writes[4].bytes.byteOffset,
-    device.writes[4].bytes.byteLength,
+  const sendObjectIndex = device.writes.findIndex(({ bytes }) => {
+    if (bytes.byteLength !== 12) {
+      return false;
+    }
+    const packet = new DataView(
+      bytes.buffer,
+      bytes.byteOffset,
+      bytes.byteLength,
+    );
+    return (
+      packet.getUint16(4, true) === COMMAND_BLOCK &&
+      packet.getUint16(6, true) === 0x100d
+    );
+  });
+  assert.notEqual(sendObjectIndex, -1);
+  const packets = device.writes
+    .slice(sendObjectIndex + 1)
+    .map(({ bytes }) => bytes);
+  assert.deepEqual(
+    packets.map(packet => packet.byteLength),
+    [16, 16, 1, 1],
   );
-  assert.equal(dataHeader.getUint32(0, true), 15);
-  assert.equal(dataHeader.getUint16(4, true), DATA_BLOCK);
-  assert.equal(dataHeader.getUint16(6, true), 0x100d);
-  assert.equal(dataHeader.getUint32(8, true), 2);
-  assert.deepEqual(device.writes[4].bytes.slice(12), Uint8Array.of(1, 2));
-  assert.deepEqual(device.writes[5].bytes, Uint8Array.of(3));
+  assert.deepEqual(concatBytes(packets), dataPacket(0x100d, 2, payload));
 });
 
 test('uploadFile rejects a short streaming source', async () => {
