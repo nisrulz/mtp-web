@@ -17,6 +17,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,6 +29,7 @@ jobs:
       - uses: actions/configure-pages@v6
         with:
           enablement: true
+      - run: make install
       - name: Build the static demo
         run: make demo
       - uses: actions/upload-pages-artifact@v5

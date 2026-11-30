@@ -120,9 +120,10 @@ current directory and prints the size.
 make demo
 ```
 
-The command generates `_site/demo.js` from `src/mtp.js` and `_site/script.js`.
-The page loads `demo.js` as a classic script. It has no module imports and no
-server requirement. Open `_site/index.html` directly in a Chromium browser.
+The command uses Vite to bundle `_site/script.js` and the browser library into
+`_site/demo.js`. The page loads `demo.js` as a classic script. It has no module
+imports and no server requirement. Open `_site/index.html` directly in a
+Chromium browser.
 
 Run `make check` to confirm that `_site/demo.js` is current. Run
 `make demo` after a change to the library or the demo logic. The `_site/`

@@ -6,11 +6,11 @@ change small. Use test-driven development.
 ## Project
 
 `mtp-web` speaks MTP over WebUSB in Chromium browsers and over `usb` 3 in
-Node.js 18+ and Electron. It reads, uploads and deletes objects. It has no build
-step, no bundler and no TypeScript. The runtime dependency is `usb` 3. The
-development dependencies are ESLint, Prettier, TypeScript, Puppeteer and the
-Node.js type definitions. Ask before you add a runtime dependency. Do not add
-analytics, telemetry or tracking code.
+Node.js 18+ and Electron. It reads, uploads and deletes objects. The package
+ships native ESM JavaScript. The standalone demo uses Vite. The runtime
+dependency is `usb` 3. The development tools include ESLint, Prettier,
+TypeScript, Puppeteer and the Node.js type definitions. Ask before you add a
+runtime dependency. Do not add analytics, telemetry or tracking code.
 
 ## Code map
 
