@@ -40,6 +40,8 @@ binaries. The developer tools need Node.js 22.12 or newer and Yarn 1.22 or
 newer.
 
 Run `make help` to list every target.
+Run `make upgrade-deps` to update `package.json` and `yarn.lock` to the latest
+dependency releases. Run `make check` and `make audit` after an update.
 
 ## Checks
 

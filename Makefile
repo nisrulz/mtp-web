@@ -5,7 +5,7 @@ NPX ?= npx --no-install
 
 .DEFAULT_GOAL := help
 
-.PHONY: help install test lint lint-fix format format-check typecheck \
+.PHONY: help install upgrade-deps test lint lint-fix format format-check typecheck \
 	typecheck-types check audit e2e manual-test demo-bundle demo-bundle-check \
 	pages pack publish release release-dry-run rebuild
 
@@ -14,6 +14,9 @@ help: ## List the available targets
 
 install: ## Install the Node.js dependencies
 	yarn install --frozen-lockfile
+
+upgrade-deps: ## Upgrade all dependencies to their latest releases
+	yarn upgrade --latest
 
 test: ## Run the unit tests
 	$(NODE) --test test/mtp.test.js test/usb.test.js test/browser.test.js
