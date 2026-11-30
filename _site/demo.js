@@ -86,6 +86,7 @@ const EVENT_BLOCK = 4;
 
 // Give up instead of hanging forever if the device stops answering.
 const DEFAULT_READ_TIMEOUT_MS = 30000;
+const DEFAULT_WRITE_TIMEOUT_MS = 30000;
 const DEFAULT_TRANSFER_DEADLINE_MS = 300000;
 const DEFAULT_MAX_CONTAINER_LENGTH = 512 * 1024 * 1024;
 const DEFAULT_MAX_EVENT_BLOCKS = 100;
@@ -93,7 +94,6 @@ const DEFAULT_MAX_EVENT_BLOCKS = 100;
 // Setup and write operations need their own bound. A read has the transfer
 // deadline, but opening, claiming or writing can hang without one.
 const SETUP_TIMEOUT_MS = 15000;
-const WRITE_TIMEOUT_MS = 10000;
 const USB_CLASS_STILL_IMAGE = 0x06;
 const USB_CLASS_VENDOR = 0xff;
 const USB_SUBCLASS_ADB = 0x42;
@@ -1520,6 +1520,7 @@ function createAbortError() {
  * @typedef {object} MtpOptions
  * @property {number} [maxContainerLength] Largest accepted inbound container.
  * @property {number} [readTimeoutMs] Idle read timeout.
+ * @property {number} [writeTimeoutMs] USB OUT write timeout. Default 30000.
  * @property {number} [transferDeadlineMs] Total read deadline.
  * @property {number} [maxEventBlocks] Consecutive event blocks allowed.
  * @property {'silent'|'error'|'warn'|'info'|'debug'} [logLevel] Log threshold.
@@ -1566,6 +1567,11 @@ class Mtp extends EventTarget {
       settings.readTimeoutMs,
       DEFAULT_READ_TIMEOUT_MS,
       'readTimeoutMs',
+    );
+    this.writeTimeoutMs = positiveInteger(
+      settings.writeTimeoutMs,
+      DEFAULT_WRITE_TIMEOUT_MS,
+      'writeTimeoutMs',
     );
     this.transferDeadlineMs = positiveInteger(
       settings.transferDeadlineMs,
@@ -2437,7 +2443,7 @@ class Mtp extends EventTarget {
               /** @type {BufferSource} */ (bytes.subarray(offset)),
             ),
           ),
-          WRITE_TIMEOUT_MS,
+          this.writeTimeoutMs,
           'Timed out waiting for the MTP device to accept data.',
         );
       } catch (error) {
@@ -2647,7 +2653,7 @@ class Mtp extends EventTarget {
         Promise.resolve().then(() =>
           this.device.transferOut(this.usbconfig.outEPnum, new Uint8Array(0)),
         ),
-        WRITE_TIMEOUT_MS,
+        this.writeTimeoutMs,
         'Timed out while ending the MTP data phase.',
       );
     } catch (error) {

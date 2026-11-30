@@ -1,6 +1,6 @@
 {
   "name": "mtp-web",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Read and write files on MTP devices over USB in the browser, Node.js and Electron",
   "main": "./src/mtp.js",
   "types": "./src/mtp.d.ts",

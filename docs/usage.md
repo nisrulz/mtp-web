@@ -18,19 +18,21 @@ before you upload or delete data.
 
 The library limits the resources that a broken or hostile device can consume.
 The defaults are 512 MiB for one inbound container, 30 seconds for one idle
-read, 5 minutes for one command and 100 consecutive event blocks. Pass the
-limits to the constructor:
+read, 30 seconds for one USB OUT write, 5 minutes for one command and 100
+consecutive event blocks. Pass the limits to the constructor:
 
 ```javascript
 const mtp = new Mtp(vendorId, productId, device, {
   maxContainerLength: 1024 * 1024 * 1024,
   readTimeoutMs: 30000,
+  writeTimeoutMs: 30000,
   transferDeadlineMs: 300000,
   maxEventBlocks: 100,
 });
 ```
 
 Raise `maxContainerLength` for objects larger than 512 MiB. Raise
+`writeTimeoutMs` for a phone that pauses while it accepts upload data. Raise
 `transferDeadlineMs` for slow transfers. Do not raise the limits for an
 untrusted device.
 

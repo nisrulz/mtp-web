@@ -839,6 +839,80 @@ test('write resumes a short USB transfer from the written offset', async () => {
   );
 });
 
+test('write uses the configured timeout and poisons the transport', async t => {
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)), {
+    writeTimeoutMs: 25,
+  });
+  await mtp.ready;
+  mtp.device.transferOut = () => new Promise(() => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const write = mtp.write(Uint8Array.of(1));
+  const outcome = write.then(
+    () => null,
+    error => error,
+  );
+  t.mock.timers.tick(24);
+  const earlyOutcome = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.equal(earlyOutcome, null);
+  assert.equal(mtp.transportHealthy, true);
+
+  t.mock.timers.tick(1);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.ok(error instanceof Error);
+  assert.equal(
+    error.message,
+    'Timed out waiting for the MTP device to accept data.',
+  );
+  assert.equal(mtp.transportHealthy, false);
+  assert.deepEqual(mtp.device.clearedHalt, {
+    direction: 'out',
+    endpointNumber: 2,
+  });
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+});
+
+test('write defaults to a 30000 ms timeout', async t => {
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)));
+  await mtp.ready;
+  mtp.device.transferOut = () => new Promise(() => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const write = mtp.write(Uint8Array.of(1));
+  const outcome = write.then(
+    () => null,
+    error => error,
+  );
+  t.mock.timers.tick(29999);
+  const earlyOutcome = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.equal(earlyOutcome, null);
+  assert.equal(mtp.transportHealthy, true);
+
+  t.mock.timers.tick(1);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.ok(error instanceof Error);
+  assert.equal(
+    error.message,
+    'Timed out waiting for the MTP device to accept data.',
+  );
+});
+
 test('getObjectInfo decodes the ObjectInfo dataset', async () => {
   const info = encodeObjectInfo({
     filename: 'clip.mp4',

@@ -167,10 +167,12 @@ event.
 
 The phone's bulk OUT endpoint stopped accepting bytes. The library sends the
 data-container header and the first payload bytes in one transfer and uses
-512-byte chunks. If the timeout still occurs, the device is stalled. The library
-clears the OUT halt. Call `resetUsbDevice()`, unplug the USB cable, reconnect the
-phone and connect again. Enable `logLevel: 'debug'` to see the last successful
-USB write and MTP command.
+512-byte chunks. Set `writeTimeoutMs` to a larger value if the phone pauses
+while it accepts upload data. A write timeout clears the OUT halt and marks the
+transport unhealthy. The library limits halt cleanup to 15 seconds. A cleanup
+timeout does not replace the original write error. After a timeout, call
+`resetUsbDevice()`, unplug the USB cable, reconnect the phone and connect again.
+Enable `logLevel: 'debug'` to see the last successful USB write and MTP command.
 
 ## The phone stays stuck after a failed upload
 

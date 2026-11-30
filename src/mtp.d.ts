@@ -90,6 +90,8 @@ export interface MtpOptions {
   maxContainerLength?: number;
   /** Idle read timeout in milliseconds. */
   readTimeoutMs?: number;
+  /** USB OUT write timeout in milliseconds. Defaults to 30000. */
+  writeTimeoutMs?: number;
   /** Total deadline for one command in milliseconds. */
   transferDeadlineMs?: number;
   /** Maximum consecutive event blocks before a command fails. */
@@ -524,6 +526,7 @@ export default class Mtp extends EventTarget {
   partialState: PartialState;
   maxContainerLength: number;
   readTimeoutMs: number;
+  writeTimeoutMs: number;
   transferDeadlineMs: number;
   maxEventBlocks: number;
   logLevel: MtpLogLevel;
