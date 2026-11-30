@@ -393,8 +393,10 @@ for `GetPartialObject64` with the low offset word first. Smaller objects and
 objects of exactly `0xffffffff` bytes use `GetPartialObject`.
 
 The default `chunkSize` is 1048576 bytes. The chunk and its 12-byte header must
-fit within `maxContainerLength` and the 32-bit container length. The method
-throws if a partial read ends before the declared size.
+fit within `maxContainerLength` and the 32-bit container length. A device can
+return fewer bytes than requested. The method advances by the number of bytes
+it receives. It throws if the device returns no data before the declared size
+or sends more bytes than requested.
 
 ### `close()`
 

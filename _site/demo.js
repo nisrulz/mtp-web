@@ -3398,10 +3398,6 @@ class Mtp extends EventTarget {
 
       offset += BigInt(chunk.byteLength);
       yield chunk;
-
-      if (chunk.byteLength < requested && offset < size) {
-        throw new Error(`Object ended after ${offset} of ${size} bytes.`);
-      }
     }
   }
 

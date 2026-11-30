@@ -3048,16 +3048,41 @@ test('getFileStream yields an object in bounded partial reads', async () => {
   );
 });
 
-test('getFileStream rejects a partial read that ends before the object size', async () => {
+test('getFileStream continues after a short 32-bit partial read', async () => {
+  const info = encodeObjectInfo({ filename: 'clip.mp4', size: 3 });
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1008, 1, info),
+      response(OK, 1),
+      dataPacket(0x101b, 2, Uint8Array.of(1)),
+      response(OK, 2, [1]),
+      dataPacket(0x101b, 3, Uint8Array.of(2, 3)),
+      response(OK, 3, [2]),
+    ]),
+  );
+  const chunks = [];
+
+  for await (const chunk of mtp.getFileStream(9, { chunkSize: 2 })) {
+    chunks.push(chunk);
+  }
+
+  assert.deepEqual(chunks, [Uint8Array.of(1), Uint8Array.of(2, 3)]);
+  assert.deepEqual(commandParameters(device, 2), [9, 0, 2]);
+  assert.deepEqual(commandParameters(device, 3), [9, 1, 2]);
+});
+
+test('getFileStream rejects zero progress before the declared object size', async () => {
   const info = encodeObjectInfo({ filename: 'clip.mp4', size: 3 });
   const stream = concatBytes([
     response(OK, 0),
     dataPacket(0x1008, 1, info),
     response(OK, 1),
     dataPacket(0x101b, 2, Uint8Array.of(1)),
-    response(OK, 2),
+    response(OK, 2, [1]),
+    response(OK, 3, [0]),
   ]);
-  const { mtp } = await openMtp(stream);
+  const { mtp, device } = await openMtp(stream);
   const chunks = [];
   const download = async () => {
     for await (const chunk of mtp.getFileStream(9, { chunkSize: 2 })) {
@@ -3067,13 +3092,35 @@ test('getFileStream rejects a partial read that ends before the object size', as
 
   await assert.rejects(download, /Object ended after 1 of 3 bytes/);
   assert.deepEqual(chunks, [Uint8Array.of(1)]);
+  assert.deepEqual(commandParameters(device, 3), [9, 1, 2]);
+  assert.equal(device.writes.length, 4);
+});
+
+test('getFileStream rejects data beyond the requested partial length', async () => {
+  const info = encodeObjectInfo({ filename: 'clip.mp4', size: 3 });
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1008, 1, info),
+      response(OK, 1),
+      dataPacket(0x101b, 2, Uint8Array.of(1, 2)),
+      response(OK, 2, [2]),
+    ]),
+  );
+
+  await assert.rejects(
+    mtp.getFileStream(9, { chunkSize: 1 }).next(),
+    /device returned 2 bytes for a 1-byte partial read/,
+  );
+  assert.equal(device.writes.length, 3);
 });
 
 test('getFileStream reads past 4 GiB with the 64-bit partial command', async t => {
   const chunkSize = 1024 * 1024;
   const first = new Uint8Array(chunkSize);
   first[0] = 1;
-  const last = Uint8Array.of(2, 3);
+  const short = Uint8Array.of(2);
+  const last = Uint8Array.of(3);
   const fixture = concatBytes([
     response(OK, 0),
     dataPacket(0x1008, 1, encodeObjectInfo({ size: 0xffffffff })),
@@ -3082,8 +3129,10 @@ test('getFileStream reads past 4 GiB with the 64-bit partial command', async t =
     response(OK, 2),
     dataPacket(0x95c1, 3, first),
     response(OK, 3),
-    dataPacket(0x95c1, 4, last),
-    response(OK, 4),
+    dataPacket(0x95c1, 4, short),
+    response(OK, 4, [1]),
+    dataPacket(0x95c1, 5, last),
+    response(OK, 5, [1]),
   ]);
   const { mtp, device } = await openMtp(fixture);
   const executeForData = mtp._executeForData.bind(mtp);
@@ -3105,13 +3154,16 @@ test('getFileStream reads past 4 GiB with the 64-bit partial command', async t =
       assert.deepEqual(chunk, first);
     }
     if (count === 4096) {
+      assert.deepEqual(chunk, short);
+    }
+    if (count === 4097) {
       assert.deepEqual(chunk, last);
     }
     count += 1;
     bytes += chunk.byteLength;
   }
 
-  assert.equal(count, 4097);
+  assert.equal(count, 4098);
   assert.equal(bytes, 0x100000002);
   assert.deepEqual(
     device.writes
@@ -3123,11 +3175,12 @@ test('getFileStream reads past 4 GiB with the 64-bit partial command', async t =
           bytes.byteLength,
         ).getUint16(6, true),
       ),
-    [0x1008, 0x9803, 0x95c1, 0x95c1],
+    [0x1008, 0x9803, 0x95c1, 0x95c1, 0x95c1],
   );
   assert.deepEqual(commandParameters(device, 2), [9, 0xdc04]);
   assert.deepEqual(commandParameters(device, 3), [9, 0, 0, chunkSize]);
   assert.deepEqual(commandParameters(device, 4), [9, 0, 1, 2]);
+  assert.deepEqual(commandParameters(device, 5), [9, 1, 1, 1]);
 });
 
 test('getFileStream keeps the 32-bit partial command at the exact size limit', async () => {

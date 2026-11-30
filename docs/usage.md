@@ -56,6 +56,9 @@ untrusted device.
 device must support the ObjectSize property and `GetPartialObject64` with the
 low offset word first. The default chunk size is 1 MiB. Set `chunkSize` to
 change it. The chunk and its 12-byte header must fit within `maxContainerLength`.
+Each request sets a maximum chunk size. The library continues from the next
+byte when the device returns a smaller chunk. A reply with no data before the
+declared size fails the download.
 
 ## Browser
 
