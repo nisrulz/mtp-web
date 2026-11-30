@@ -3,10 +3,15 @@
 ## Project layout
 
 ```text
-src/mtp.js                 browser-safe library entry point
+src/mtp.js                 public API, USB session and MTP commands
 src/node.js                Node.js entry that installs the usb shim
 src/mtp.d.ts               hand-written TypeScript declarations
 src/usb.d.ts               type shim for the usb package
+src/protocol/binary.js      byte views, MTP strings and integer lists
+src/protocol/codes.js       operation, response, event and property codes
+src/protocol/containers.js  container headers and packets
+src/protocol/datasets.js    device, storage and object information
+src/protocol/properties.js  property values, descriptors and lists
 test/mtp.test.js           unit tests with a fake USB device
 test/usb.test.js           dependency contract tests for usb
 test/browser.test.js       browser entry and Vite build tests
@@ -28,6 +33,9 @@ Makefile                   developer commands
 tsconfig.json              JavaScript type-check options
 tsconfig.types.json        TypeScript fixture options
 ```
+
+Add protocol codes and data codecs in `src/protocol/`. Keep USB transfers and
+command sequencing in `src/mtp.js`. Export public helpers from `src/mtp.js`.
 
 ## Setup
 

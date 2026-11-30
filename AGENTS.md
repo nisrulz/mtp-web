@@ -16,7 +16,8 @@ runtime dependency. Do not add analytics, telemetry or tracking code.
 
 | Path                          | Owns                                                                                        |
 | ----------------------------- | ------------------------------------------------------------------------------------------- |
-| `src/mtp.js`                  | The full library: containers, MTP strings, ObjectInfo, property lists, `Mtp`, every command |
+| `src/mtp.js`                  | Public API, USB session, transfer state and MTP commands                                    |
+| `src/protocol/`               | Protocol codes, container framing, strings, lists, information datasets and property codecs |
 | `test/mtp.test.js`            | Unit tests. `FakeDevice` replays containers and records writes                              |
 | `test/usb.test.js`            | Dependency contract tests for the `usb` package                                             |
 | `e2e/device.test.js`          | Physical-device WebUSB suite. Puppeteer drives the browser and the real device              |
@@ -47,12 +48,16 @@ Inside `src/mtp.js`:
 
 - `_execute()`: queues one command. `_executeDirect()` runs the command, data and
   response phases and checks the transaction ID.
-- `buildContainerPacket()` and `_writeDataPayload()`: outbound container
-  framing and USB chunking.
+- `_writeDataPayload()`: outbound USB chunking.
 - `read()` assembles inbound containers. `readData()` and `_readResponse()`
   share `_readNonEventContainer()` to enforce the event limit.
-- `encode*` and `decode*`: pure datasets and property lists.
-- `normalizeBytes()`: `ArrayBuffer` and typed-array conversion.
+
+Inside `src/protocol/`:
+
+- `containers.js`: `buildContainerPacket()` and `parseContainerPacket()`.
+- `binary.js`: `normalizeBytes()`, integer validation, MTP strings and lists.
+- `codes.js`: operation, response, event and property codes.
+- `datasets.js` and `properties.js`: pure encoders and decoders.
 
 ## Workflow
 
