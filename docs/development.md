@@ -40,8 +40,8 @@ binaries. The developer tools need Node.js 22.12 or newer. The repository pins
 Yarn 4.19.0 and Corepack 0.34.7. The Makefile runs both pinned versions.
 Yarn telemetry is disabled for this repository.
 
-Run `make help` to list every target.
-Run `make upgrade-deps` to update `package.json` and `yarn.lock` to the latest
+Run `make help` to list the main developer targets.
+Run `make update` to update `package.json` and `yarn.lock` to the latest
 dependency releases. Run `make check` and `make audit` after an update.
 
 ## Checks
@@ -50,23 +50,17 @@ dependency releases. Run `make check` and `make audit` after an update.
 make check
 ```
 
-`make check` runs 6 checks:
-
-1. `make format-check` checks the formatting with Prettier.
-2. `make lint` checks the code with ESLint.
-3. `make typecheck` checks the JavaScript types with `tsc` and the JSDoc types.
-4. `make typecheck-types` checks the TypeScript consumer fixture and `src/mtp.d.ts`.
-5. `make demo-bundle-check` checks that the standalone demo is current.
-6. `make test` runs the unit tests.
+`make check` checks formatting, lint, JavaScript types, TypeScript declarations,
+the demo bundle and the unit tests.
 
 The unit tests include a Vite browser build. Vite must be installed. The build
 imports `mtp-web` and confirms that the browser entry does not resolve `usb`.
 
-Run `make format` to write the formatting changes. Run `make lint-fix` to fix
-the issues that ESLint can fix. Run `make test` alone during development.
+Run `make fix` to format the files and apply automatic lint fixes.
 
 Run `make audit` to check the dependencies for known vulnerabilities. It needs
-network access.
+network access. CI runs this check on pushes to `master`, pull requests and each
+Monday.
 
 The unit tests run on `node:test` and need no hardware. A fake device replays
 MTP containers. The tests cover the reader, the writer, the transaction checks
@@ -123,7 +117,7 @@ current directory and prints the size.
 ## Standalone demo
 
 ```bash
-make demo-bundle
+make demo
 ```
 
 The command generates `_site/demo.js` from `src/mtp.js` and `_site/script.js`.
@@ -131,16 +125,19 @@ The page loads `demo.js` as a classic script. It has no module imports and no
 server requirement. Open `_site/index.html` directly in a Chromium browser.
 
 Run `make check` to confirm that `_site/demo.js` is current. Run
-`make demo-bundle` after a change to the library or the demo logic. The `_site/`
+`make demo` after a change to the library or the demo logic. The `_site/`
 directory is the demo source and the GitHub Pages output.
 
+CI runs the library and `usb` unit tests on Node.js 18. This checks the minimum
+Node.js version in `package.json`. The full checks run on Node.js 24.
+
 GitHub Pages does not need a server or a build at request time. The workflow
-runs `make pages` before it uploads the static files.
+runs `make demo` before it uploads the static files.
 
 ## GitHub Pages demo
 
 The `Pages` workflow publishes the demo on each push to `master`. The workflow
-runs `make pages` and uploads `_site`. The published URL is
+runs `make demo` and uploads `_site`. The published URL is
 `https://nisrulz.github.io/mtp-web/`.
 
 Set **Settings > Pages > Build and deployment > Source** to **GitHub Actions**

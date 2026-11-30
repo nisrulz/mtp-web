@@ -28,7 +28,7 @@ jobs:
         with:
           enablement: true
       - name: Build the static demo
-        run: make pages
+        run: make demo
       - uses: actions/upload-pages-artifact@v5
         with:
           path: _site

@@ -36,7 +36,7 @@ if (process.argv.includes('--check')) {
   const current = await readFile(OUTPUT, 'utf8').catch(() => '');
 
   if (current !== bundle) {
-    console.error('_site/demo.js is out of date. Run `make demo-bundle`.');
+    console.error('_site/demo.js is out of date. Run `make demo`.');
     process.exitCode = 1;
   }
 } else {

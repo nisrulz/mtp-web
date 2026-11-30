@@ -78,7 +78,7 @@ Inside `src/mtp.js`:
    transaction ID, count larger than the payload.
 
 5. **Test first.** Use red, green, refactor. Write the failing test, run
-   `make test`, implement until the test passes, then refactor. For writes, check
+   `make _test`, implement until the test passes, then refactor. For writes, check
    the bytes on the wire. Hardware checks are manual (`make manual-test` and
    `make e2e`). Still cover the logic at the fake-device seam.
 
@@ -115,17 +115,15 @@ Write all documentation in ASD-STE100 Simplified Technical English.
 
 ```bash
 make install
-make test                  # unit tests, no hardware
-make check                 # formatting, lint, types and unit tests
+make update                # update all dependencies
+make check                 # formatting, lint, types, demo bundle and tests
 make audit                 # dependency vulnerability check
-make format                # write the formatting changes
-make lint                  # check the code with ESLint
-make typecheck             # check the JSDoc types with tsc
+make fix                   # format files and apply automatic lint fixes
+make demo                  # build the browser demo
 make e2e                   # physical-device WebUSB suite
 make manual-test           # hardware smoke test
-make demo-bundle           # build the standalone browser bundle in _site
-make pages                 # prepare the GitHub Pages demo in _site
-make pack                  # inspect the tarball
+make release-dry-run VERSION=0.5.0
+make release VERSION=0.5.0
 ```
 
 Use the Makefile for every repository command. Do not add parallel npm scripts.
