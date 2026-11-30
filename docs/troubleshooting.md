@@ -21,8 +21,12 @@ Another process owns the interface. Close these programs and try again:
 - Another tab or window of the same page
 - Another Electron or Node process that opened the device
 
-The library selects the configuration that contains the MTP interface. It tries
-each MTP alternate setting. It resets the device one time after a claim failure.
+The library looks for a Still Image interface with bulk IN and OUT endpoints.
+It can also select the Android vendor interface `0xff/0xff/0x00` when the
+interface name is `MTP`. It tries each matching alternate setting. It resets
+the device one time after a claim failure.
+Interface cleanup has a 15-second timeout. The library tries another candidate
+when one is available.
 On macOS the system can keep the device after a crash. Unplug the device and
 connect it again.
 
@@ -66,6 +70,14 @@ If both orders fail, `partialState` becomes `unsupported` and the method throws
 the last error. The library does not fall back to `getFile()`. Use `getFile()`
 in your application when `partialState` is `unsupported`.
 
+## A large download fails in `getFileStream()`
+
+If the ObjectInfo size is `0xffffffff`, the library reads the ObjectSize
+property to get the exact size. A file above that size also needs
+`GetPartialObject64` with the low offset word first. If the device cannot
+provide the size or perform the command, use a transfer tool that supports
+large files on that device.
+
 ## A thumbnail is empty
 
 A zero-byte thumbnail is valid. `getThumb()` returns an empty `Uint8Array`. Check
@@ -108,8 +120,9 @@ untrusted device.
 
 ## `MTP transfer deadline exceeded`
 
-A command did not finish within `transferDeadlineMs`. The default is 5 minutes.
-Raise the option for a slow transfer. Call `recover()` when the device is still
+The command reply took longer than `transferDeadlineMs` to read. This time
+includes any pending USB read. The default is 5 minutes. Raise the option for
+a slow transfer. Call `recover()` when the device is still
 connected. Reconnect a device that stopped answering.
 
 ## `Too many event blocks from the MTP device`
@@ -141,6 +154,19 @@ A streaming source must yield exactly `size` bytes. A short source throws before
 the final response and marks the transport unhealthy. Check the source length
 before you start the upload.
 
+The library waits up to `uploadSourceTimeoutMs` for each source chunk. The
+default is 30 seconds. Raise this option when the source pauses for longer. An
+abort signal also stops a pending wait. The library asks the source to stop, but
+it cannot cancel every async iterator. A timeout or abort after `SendObject`
+starts marks the transport unhealthy.
+
+## `MTP upload deadline exceeded`
+
+The upload took longer than `uploadDeadlineMs`. The default is 1 hour. Check
+the target folder before you try again. The device can accept the file before
+the deadline stops a handle lookup. If the transport is unhealthy, follow the
+recovery steps above.
+
 ## An upload stalls after the last byte
 
 Some devices wait for the end of the USB transfer instead of the MTP container
@@ -158,19 +184,23 @@ properties and references but can omit device properties, capture and
 
 ## `readEvent()` times out
 
-The device did not send an event before the timeout. WebUSB cannot cancel the
-pending read, so the transport is now out of sync. Call `recover()` before the
-next command. Use `readEvent()` only when the device is expected to send an
-event.
+If the error is `Timed out waiting for an MTP event.`, the interrupt read is
+still pending. You can run file commands and call `readEvent()` again.
+
+If the library reads events on bulk IN, a timeout marks the transport
+unhealthy. Call `recover()` before the next command. Use `readEvent()` only
+when the device is expected to send an event.
 
 ## `Timed out waiting for the MTP device to accept data`
 
 The phone's bulk OUT endpoint stopped accepting bytes. The library sends the
 data-container header and the first payload bytes in one transfer and uses
-512-byte chunks. If the timeout still occurs, the device is stalled. The library
-clears the OUT halt. Call `resetUsbDevice()`, unplug the USB cable, reconnect the
-phone and connect again. Enable `logLevel: 'debug'` to see the last successful
-USB write and MTP command.
+512-byte chunks. Set `writeTimeoutMs` to a larger value if the phone pauses
+while it accepts upload data. A write timeout clears the OUT halt and marks the
+transport unhealthy. The library limits halt cleanup to 15 seconds. A cleanup
+timeout does not replace the original write error. After a timeout, call
+`resetUsbDevice()`, unplug the USB cable, reconnect the phone and connect again.
+Enable `logLevel: 'debug'` to see the last successful USB write and MTP command.
 
 ## The phone stays stuck after a failed upload
 
@@ -179,11 +209,12 @@ release the phone's endpoint. Call `resetUsbDevice()`, unplug the USB cable,
 reconnect the phone, then connect again. The demo shows these steps in its
 **Connection log** panel.
 
-## Upload fails for a file above 4 GiB
+## Upload exceeds the MTP container length
 
-The SendObjectInfo ObjectInfo size field is 32 bits. `uploadFile()` rejects a
-larger file before it sends data. Split the file, or use a tool that supports a
-64-bit object size.
+`uploadFile()` rejects a file larger than 4294967283 bytes (`0xfffffff3`)
+before sending metadata. The file and its 12-byte header must fit in the
+unsigned 32-bit container length. Split the file, or use a tool that supports
+large MTP uploads.
 
 ## Upload fails with `StoreReadOnly`
 

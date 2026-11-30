@@ -19,8 +19,8 @@ browser and a phone in **File Transfer / MTP** mode.
 - **Node.js:** version 18 or newer. The Node entry uses the `usb` package.
 - **Device:** unlock the device and set it to **File Transfer / MTP**. Do not
   use charging mode.
-- **Development:** Node.js 22.12 or newer and Yarn 1.22. See the
-  [Development guide](docs/development.md).
+- **Development:** Node.js 22.12 or newer and Yarn 4.19.0 through Corepack. See
+  the [Development guide](docs/development.md).
 
 ## Install
 
@@ -107,9 +107,13 @@ await mtp.deleteObject(handle); // no undo, no trash
 ```
 
 `uploadFile()` accepts a `Uint8Array`, an `ArrayBuffer`, or an `AsyncIterable`
-of chunks. It also handles duplicate file names. The
+of chunks. Use `getFileStream()` to read large objects in chunks. The library
+also handles duplicate file names. The
 [Usage guide](docs/usage.md) covers streaming, progress, abort, properties,
 move and copy, events, logging and recovery.
+
+Use `createFolder()` and `renameObject()` to organize files on an Android
+phone. See [folders and names](docs/usage.md#folders-and-names).
 
 ## Device trust
 

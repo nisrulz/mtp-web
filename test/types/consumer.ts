@@ -13,9 +13,12 @@ import Mtp, {
   isSupported,
   setUsbTransport,
   type Container,
+  type CreateFolderOptions,
   type DeviceInfo,
   type DevicePropDesc,
   type DevicePropertyResult,
+  type GetFileStreamOptions,
+  type ListFolderOptions,
   type MtpLogger,
   type MtpLogLevel,
   type MtpOptions,
@@ -65,6 +68,9 @@ const logger: MtpLogger = {
 const options: MtpOptions = {
   maxContainerLength: 1024,
   readTimeoutMs: 1000,
+  writeTimeoutMs: 1000,
+  uploadSourceTimeoutMs: 1500,
+  uploadDeadlineMs: 60_000,
   transferDeadlineMs: 2000,
   maxEventBlocks: 4,
   logLevel,
@@ -74,6 +80,7 @@ const options: MtpOptions = {
 };
 
 const mtp = new Mtp(0x1234, 0x5678, device, options);
+const downloadOptions: GetFileStreamOptions = { chunkSize: 1024 };
 
 async function exercise(): Promise<void> {
   await mtp.ready;
@@ -90,6 +97,11 @@ async function exercise(): Promise<void> {
   const operations: number[] = info.OperationsSupported;
 
   await mtp.openSession();
+
+  for await (const chunk of mtp.getFileStream(1, downloadOptions)) {
+    const bytes: Uint8Array = chunk;
+    void bytes;
+  }
 
   const storageIds: number[] = await mtp.getStorageIDs();
   const storage: StorageInfo = await mtp.getStorageInfo(storageIds[0]);
@@ -127,6 +139,17 @@ async function exercise(): Promise<void> {
     format: OBJECT_FORMAT.UNDEFINED,
   };
   const uploadHandle: number = await mtp.uploadFile(upload);
+  const folderOptions: CreateFolderOptions = {
+    storageId: storage.storageId,
+    name: 'New folder',
+  };
+  const folderHandle: number = await mtp.createFolder(folderOptions);
+  const renamed: Container = await mtp.renameObject(folderHandle, 'Photos');
+  const listFolderOptions: ListFolderOptions = {
+    storageId: storage.storageId,
+    parentObjectHandle: folderHandle,
+  };
+  const children: ObjectInfo[] = await mtp.listFolder(listFolderOptions);
 
   const sentProperties: Container = await mtp.sendObjectPropertyList(
     storage.storageId,
@@ -229,6 +252,8 @@ async function exercise(): Promise<void> {
     order,
     partialState,
     thumbnail,
+    renamed,
+    children,
     sentProperties,
     deleted,
     supported,

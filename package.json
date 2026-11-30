@@ -1,6 +1,6 @@
 {
   "name": "mtp-web",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Read and write files on MTP devices over USB in the browser, Node.js and Electron",
   "main": "./src/mtp.js",
   "types": "./src/mtp.d.ts",
@@ -50,12 +50,18 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^26.6.6",
-    "eslint": "^10.15.0",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
     "globals": "^17.14.0",
     "prettier": "^3.10.1",
-    "puppeteer": "^25.17.0",
+    "puppeteer": "^25.19.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8"
+    "vite": "^8.4.0"
+  },
+  "packageManager": "yarn@4.19.0",
+  "dependenciesMeta": {
+    "puppeteer": {
+      "built": true
+    }
   }
 }

@@ -13,6 +13,8 @@ coverage/
 *.tsbuildinfo
 yarn-error.log
 .yarn-integrity
+.yarn/install-state.gz
+.yarn/build-state.yml
 
 # Secrets and local test data
 .env*

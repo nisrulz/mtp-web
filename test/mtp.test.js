@@ -34,6 +34,16 @@ const EVENT_BLOCK = 4;
 const OK = 0x2001;
 const GENERAL_ERROR = 0x2002;
 
+function enableTimeoutMock(t) {
+  const apis = ['setTimeout'];
+  // Node.js 18 uses the original array form of the mock timer API.
+  if (process.versions.node.startsWith('18.')) {
+    t.mock.timers.enable(apis);
+    return;
+  }
+  t.mock.timers.enable({ apis });
+}
+
 function dataPacket(code, transactionID, payload) {
   const buffer = new ArrayBuffer(12 + payload.byteLength);
   const view = new DataView(buffer);
@@ -177,6 +187,40 @@ class RecoveryFakeDevice extends FakeDevice {
   }
 }
 
+class InterruptEventFakeDevice extends RecoveryFakeDevice {
+  constructor(bytes, recoveryBytes) {
+    super(bytes, recoveryBytes);
+    this.completeEventReads = [];
+  }
+
+  async open() {
+    await super.open();
+    const [mtpInterface] = this.configuration.interfaces;
+    mtpInterface.alternate.endpoints.push({
+      endpointNumber: 3,
+      direction: 'in',
+      type: 'interrupt',
+      packetSize: 28,
+    });
+  }
+
+  async transferIn(endpointNumber, length) {
+    if (endpointNumber !== 3) {
+      // Keep the next response out of the buffer until its command runs.
+      return super.transferIn(endpointNumber, Math.min(length, 12));
+    }
+
+    return new Promise(resolve => {
+      this.completeEventReads.push(bytes => {
+        resolve({
+          status: 'ok',
+          data: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+        });
+      });
+    });
+  }
+}
+
 class RecoverFailureDevice extends FakeDevice {
   constructor(bytes) {
     super(bytes);
@@ -304,6 +348,26 @@ async function openMtp(stream, options) {
   return { mtp, device };
 }
 
+function holdCloseSessionTransfer(t, device) {
+  let release;
+  const held = new Promise(resolve => {
+    release = resolve;
+  });
+  const transferOut = device.transferOut.bind(device);
+  t.mock.method(device, 'transferOut', async (endpoint, bytes) => {
+    const packet = new DataView(
+      bytes.buffer,
+      bytes.byteOffset,
+      bytes.byteLength,
+    );
+    if (packet.getUint16(6, true) === 0x1003) {
+      await held;
+    }
+    return transferOut(endpoint, bytes);
+  });
+  return release;
+}
+
 function eventPacket(transactionID, code = 0x4000) {
   return new Uint8Array(
     buildContainerPacket(transactionID, {
@@ -421,6 +485,34 @@ test('Mtp rejects invalid resource limits', () => {
   );
 });
 
+test('failed interface cleanup does not hang when releaseInterface stalls', async t => {
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)));
+  await mtp.ready;
+
+  const claimError = new Error('The interface is busy.');
+  mtp.device.claimInterface = async () => {
+    throw claimError;
+  };
+  mtp.device.releaseInterface = () => new Promise(() => {});
+  enableTimeoutMock(t);
+
+  const cleanup = mtp
+    ._claimInterfaces([{ interfaceNumber: 0, alternateSetting: 0 }])
+    .then(
+      error => error,
+      error => error,
+    );
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.runAll();
+
+  const error = await Promise.race([
+    cleanup,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.equal(error, claimError);
+});
+
 test('read rejects a container above the configured limit', async () => {
   const stream = concatBytes([response(OK, 0), headerPacket(64)]);
   const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream), {
@@ -444,6 +536,110 @@ test('read stops at the total transfer deadline', async () => {
   await assert.rejects(() => mtp.read(), /transfer deadline exceeded/);
 });
 
+for (const {
+  label,
+  transferDeadlineMs,
+  readTimeoutMs,
+  uploadDeadlineMs,
+  errorMessage,
+} of [
+  {
+    label: 'transfer deadline',
+    transferDeadlineMs: 25,
+    readTimeoutMs: 50,
+    uploadDeadlineMs: 75,
+    errorMessage: 'MTP transfer deadline exceeded.',
+  },
+  {
+    label: 'idle timeout',
+    transferDeadlineMs: 50,
+    readTimeoutMs: 25,
+    uploadDeadlineMs: 75,
+    errorMessage: 'Timed out waiting for data from the MTP device.',
+  },
+  {
+    label: 'upload deadline',
+    transferDeadlineMs: 50,
+    readTimeoutMs: 75,
+    uploadDeadlineMs: 25,
+    errorMessage: 'MTP upload deadline exceeded.',
+  },
+]) {
+  test(`a pending USB read stops at the shorter ${label}`, async t => {
+    const { mtp, device } = await openMtp(response(OK, 0), {
+      transferDeadlineMs,
+      readTimeoutMs,
+    });
+    const transfer = t.mock.method(
+      device,
+      'transferIn',
+      () => new Promise(() => {}),
+    );
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    enableTimeoutMock(t);
+
+    const outcome = mtp
+      .read(now + transferDeadlineMs, now + uploadDeadlineMs)
+      .catch(error => error);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(transfer.mock.callCount(), 1);
+    t.mock.timers.tick(24);
+    const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+    assert.equal(await Promise.race([outcome, nextTurn()]), undefined);
+
+    t.mock.timers.tick(1);
+    const result = await Promise.race([outcome, nextTurn()]);
+    assert.equal(result?.message, errorMessage);
+    assert.deepEqual(device.clearedHalt, {
+      direction: 'in',
+      endpointNumber: 1,
+    });
+    assert.equal(mtp.isTransportHealthy(), false);
+    await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+  });
+}
+
+for (const uploadDeadlineMs of [50, Infinity]) {
+  const context =
+    uploadDeadlineMs === Infinity ? 'a read' : 'an upload response';
+  test(`a late successful USB transfer exceeds the total deadline for ${context}`, async t => {
+    const { mtp, device } = await openMtp(response(OK, 0), {
+      transferDeadlineMs: 25,
+      readTimeoutMs: 50,
+    });
+    let completeRead;
+    t.mock.method(
+      device,
+      'transferIn',
+      () =>
+        new Promise(resolve => {
+          completeRead = resolve;
+        }),
+    );
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    enableTimeoutMock(t);
+
+    const outcome = mtp
+      .read(now + 25, now + uploadDeadlineMs)
+      .catch(error => error);
+    await new Promise(resolve => setImmediate(resolve));
+
+    // The USB completion can win the race before the timer callback runs.
+    now += 50;
+    completeRead({ status: 'ok', data: new DataView(eventPacket(1).buffer) });
+
+    const result = await outcome;
+    assert.equal(result.message, 'MTP transfer deadline exceeded.');
+    assert.deepEqual(device.clearedHalt, {
+      direction: 'in',
+      endpointNumber: 1,
+    });
+    assert.equal(mtp.isTransportHealthy(), false);
+  });
+}
+
 test('commands fail fast after the transport is out of sync', async () => {
   const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)), {
     transferDeadlineMs: 1,
@@ -452,6 +648,24 @@ test('commands fail fast after the transport is out of sync', async () => {
   await mtp.ready;
   await assert.rejects(() => mtp.read(), /transfer deadline exceeded/);
   await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+});
+
+test('descriptor reads respect the out-of-sync gate', async t => {
+  const { mtp, device } = await openMtp(response(OK, 0));
+  const writes = t.mock.method(device, 'transferOut', async () => {
+    throw new Error('USB write failed');
+  });
+
+  await assert.rejects(() => mtp.getStorageIDs(), /USB write failed/);
+  const blocked = await Promise.allSettled([
+    mtp.getDevicePropDesc(0x5001),
+    mtp.getObjectPropDesc(OBJECT_PROPERTY.FILE_NAME, OBJECT_FORMAT.UNDEFINED),
+  ]);
+  for (const result of blocked) {
+    assert.equal(result.status, 'rejected');
+    assert.match(result.reason.message, /transport is out of sync/);
+  }
+  assert.equal(writes.mock.callCount(), 1);
 });
 
 test('readData caps consecutive event blocks', async () => {
@@ -483,25 +697,28 @@ test('the response phase caps consecutive event blocks', async () => {
   await assert.rejects(() => mtp.closeSession(), /Too many event blocks/);
 });
 
-test('a vendor-specific interface falls back with a warning', async () => {
+test('a vendor-specific interface warning uses the configured logger', async () => {
   const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
+  const logger = {
+    warn: (message, context) => warnings.push({ message, context }),
+  };
+  const mtp = new Mtp(
+    0x1234,
+    0x5678,
+    new VendorFakeDevice(concatBytes([response(OK, 0)])),
+    { logLevel: 'warn', logger },
+  );
 
-  try {
-    const mtp = new Mtp(
-      0x1234,
-      0x5678,
-      new VendorFakeDevice(concatBytes([response(OK, 0)])),
-    );
+  await mtp.ready;
 
-    await mtp.ready;
-
-    assert.equal(mtp.usbconfig.interfaceNumber, 3);
-    assert.match(warnings.join('\n'), /vendor-specific interface 3/);
-  } finally {
-    console.warn = originalWarn;
-  }
+  assert.equal(mtp.usbconfig.interfaceNumber, 3);
+  assert.ok(
+    warnings.some(
+      warning =>
+        warning.message.includes('vendor-specific interface') &&
+        warning.context?.interfaceNumber === 3,
+    ),
+  );
 });
 
 test('the ADB interface is never used as an MTP fallback', async () => {
@@ -512,6 +729,71 @@ test('the ADB interface is never used as an MTP fallback', async () => {
   );
 
   await assert.rejects(() => mtp.ready, /Only the Android Debug Bridge/);
+});
+
+function androidMtpInterfaceFixture(endpoints) {
+  const alternate = {
+    alternateSetting: 0,
+    interfaceClass: 0xff,
+    interfaceSubclass: 0xff,
+    interfaceProtocol: 0,
+    interfaceName: 'MTP',
+    endpoints: endpoints.map(endpoint => ({
+      ...endpoint,
+      endpointNumber: endpoint.endpointNumber + 2,
+    })),
+  };
+  return { interfaceNumber: 4, alternate, alternates: [alternate] };
+}
+
+test('Android MTP takes priority over other vendor interfaces', async t => {
+  const device = new VendorFakeDevice(response(OK, 0));
+  const open = device.open.bind(device);
+  t.mock.method(device, 'open', async () => {
+    await open();
+    const [vendorInterface] = device.configuration.interfaces;
+    device.configuration.interfaces.push(
+      androidMtpInterfaceFixture(vendorInterface.alternate.endpoints),
+    );
+  });
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+
+  assert.equal(device.claimedInterface, 4);
+  assert.equal(device.writes[0].endpointNumber, 6);
+});
+
+test('an Android MTP configuration takes priority over an unusable still-image configuration', async t => {
+  const device = new FakeDevice(response(OK, 0));
+  const open = device.open.bind(device);
+  t.mock.method(device, 'open', async () => {
+    await open();
+    const [stillImage] = device.configuration.interfaces;
+    device.configurations = [
+      device.configuration,
+      {
+        configurationValue: 2,
+        interfaces: [
+          androidMtpInterfaceFixture(stillImage.alternate.endpoints),
+        ],
+      },
+    ];
+    stillImage.alternate.endpoints = [];
+  });
+  t.mock.method(device, 'selectConfiguration', async value => {
+    device.selectedConfiguration = value;
+    device.configuration = device.configurations.find(
+      configuration => configuration.configurationValue === value,
+    );
+  });
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+
+  assert.equal(device.selectedConfiguration, 2);
+  assert.equal(device.claimedInterface, 4);
+  assert.equal(device.writes[0].endpointNumber, 4);
 });
 
 test('the MTP alternate interface is selected and claimed', async () => {
@@ -839,6 +1121,80 @@ test('write resumes a short USB transfer from the written offset', async () => {
   );
 });
 
+test('write uses the configured timeout and poisons the transport', async t => {
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)), {
+    writeTimeoutMs: 25,
+  });
+  await mtp.ready;
+  mtp.device.transferOut = () => new Promise(() => {});
+  enableTimeoutMock(t);
+
+  const write = mtp.write(Uint8Array.of(1));
+  const outcome = write.then(
+    () => null,
+    error => error,
+  );
+  t.mock.timers.tick(24);
+  const earlyOutcome = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.equal(earlyOutcome, null);
+  assert.equal(mtp.transportHealthy, true);
+
+  t.mock.timers.tick(1);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.ok(error instanceof Error);
+  assert.equal(
+    error.message,
+    'Timed out waiting for the MTP device to accept data.',
+  );
+  assert.equal(mtp.transportHealthy, false);
+  assert.deepEqual(mtp.device.clearedHalt, {
+    direction: 'out',
+    endpointNumber: 2,
+  });
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+});
+
+test('write defaults to a 30000 ms timeout', async t => {
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)));
+  await mtp.ready;
+  mtp.device.transferOut = () => new Promise(() => {});
+  enableTimeoutMock(t);
+
+  const write = mtp.write(Uint8Array.of(1));
+  const outcome = write.then(
+    () => null,
+    error => error,
+  );
+  t.mock.timers.tick(29999);
+  const earlyOutcome = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.equal(earlyOutcome, null);
+  assert.equal(mtp.transportHealthy, true);
+
+  t.mock.timers.tick(1);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.ok(error instanceof Error);
+  assert.equal(
+    error.message,
+    'Timed out waiting for the MTP device to accept data.',
+  );
+});
+
 test('getObjectInfo decodes the ObjectInfo dataset', async () => {
   const info = encodeObjectInfo({
     filename: 'clip.mp4',
@@ -867,6 +1223,108 @@ test('getObjectInfo decodes the ObjectInfo dataset', async () => {
     device.writes[1].bytes.byteLength,
   );
   assert.equal(command.getUint32(12, true), 55);
+});
+
+test('createFolder sends only a zero-size generic folder dataset', async () => {
+  const storageId = 0x00010001;
+  const name = 'New folder';
+  for (const parentObjectHandle of [undefined, 55]) {
+    const parent = parentObjectHandle ?? 0xffffffff;
+    const { mtp, device } = await openMtp(
+      concatBytes([response(OK, 0), response(OK, 1, [storageId, parent, 77])]),
+    );
+
+    const handle = await mtp.createFolder({
+      storageId,
+      parentObjectHandle,
+      name,
+    });
+
+    assert.equal(handle, 77);
+    assert.equal(device.writes.length, 3);
+    assert.deepEqual(commandParameters(device, 1), [storageId, parent]);
+    assert.equal(
+      new DataView(device.writes[1].bytes.buffer).getUint16(6, true),
+      0x100c,
+    );
+    const objectInfo = new Uint8Array(52);
+    const view = new DataView(objectInfo.buffer);
+    view.setUint32(0, storageId, true);
+    view.setUint16(4, 0x3001, true);
+    view.setUint32(38, parent, true);
+    view.setUint16(42, 0x0001, true);
+    const dataset = concatBytes([
+      objectInfo,
+      encodeStringFixture(name),
+      new Uint8Array(3),
+    ]);
+    assert.deepEqual(device.writes[2].bytes, dataPacket(0x100c, 1, dataset));
+  }
+});
+
+test('createFolder reports an omitted handle without repeating the write', async () => {
+  const storageId = 0x00010001;
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1, [storageId, 0xffffffff])]),
+  );
+
+  await assert.rejects(
+    mtp.createFolder({ storageId, name: 'New folder' }),
+    /did not return a folder handle/,
+  );
+  assert.equal(device.writes.length, 3);
+});
+
+test('renameObject writes the ObjectFileName string property', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1)]),
+  );
+  const name = 'Photo.jpg';
+
+  const result = await mtp.renameObject(55, name);
+
+  assert.equal(result.code, 'OK');
+  assert.equal(device.writes.length, 3);
+  assert.deepEqual(commandParameters(device, 1), [55, 0xdc07]);
+  assert.equal(
+    new DataView(device.writes[1].bytes.buffer).getUint16(6, true),
+    0x9804,
+  );
+  assert.deepEqual(
+    device.writes[2].bytes,
+    dataPacket(0x9804, 1, encodeStringFixture(name)),
+  );
+});
+
+test('renameObject propagates a device refusal without repeating the write', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(0x200f, 1)]),
+  );
+
+  await assert.rejects(
+    mtp.renameObject(55, 'Photo.jpg'),
+    error => error instanceof MtpResponseError && error.code === 'AccessDenied',
+  );
+  assert.equal(device.writes.length, 3);
+});
+
+test('createFolder and renameObject reject invalid names before any command', async () => {
+  const { mtp, device } = await openMtp(response(OK, 0));
+
+  for (const name of ['', '.', '..', 'a/b', 'a\\b', 'a\0b']) {
+    await assert.rejects(
+      mtp.createFolder({ storageId: 0x00010001, name }),
+      /single non-empty/,
+    );
+    await assert.rejects(mtp.renameObject(55, name), /single non-empty/);
+  }
+  const name = 'x'.repeat(255);
+  await assert.rejects(
+    mtp.createFolder({ storageId: 0x00010001, name }),
+    RangeError,
+  );
+  await assert.rejects(mtp.renameObject(55, name), RangeError);
+  assert.equal(device.writes.length, 1);
 });
 
 test('deleteObject waits for the response phase only', async () => {
@@ -1047,6 +1505,39 @@ test('uploadFile stops retrying duplicate names after 10 attempts', async () => 
       }),
     /after 10 name attempts/,
   );
+  assert.equal(mtp.isTransportHealthy(), true);
+});
+
+test('uploadFile preserves the deadline error when a name retry runs out of time', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const uploadDeadlineMs = 25;
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(GENERAL_ERROR, 1)]),
+    {
+      uploadDeadlineMs,
+      logLevel: 'info',
+      logger: {
+        info(message) {
+          if (message.endsWith('upload name already exists; retrying')) {
+            now += uploadDeadlineMs;
+          }
+        },
+      },
+    },
+  );
+
+  await assert.rejects(
+    () =>
+      mtp.uploadFile({
+        storageId: 0x00010001,
+        parentObjectHandle: 0xffffffff,
+        filename: 'already-exists.bin',
+        data: Uint8Array.of(1),
+      }),
+    { message: 'MTP upload deadline exceeded.' },
+  );
+  assert.equal(device.writes.length, 3);
   assert.equal(mtp.isTransportHealthy(), true);
 });
 
@@ -1433,6 +1924,85 @@ test('close drains the session and runs only one time', async () => {
   assert.equal(closeEvents, 1);
 });
 
+test('a close failure uses the configured logger', async () => {
+  const warnings = [];
+  const logger = {
+    warn: (message, context) => warnings.push({ message, context }),
+  };
+  const mtp = new Mtp(
+    0x1234,
+    0x5678,
+    new FakeDevice(concatBytes([response(OK, 0)])),
+    { logLevel: 'warn', logger },
+  );
+  await mtp.ready;
+  await mtp.openSession();
+  mtp._closeSessionDirect = async () => {
+    throw new Error('close failed');
+  };
+
+  await mtp.close();
+
+  assert.ok(
+    warnings.some(
+      warning =>
+        warning.message.includes('error closing MTP session') &&
+        warning.context?.error.message === 'close failed',
+    ),
+  );
+});
+
+test('close still closes USB when releasing the interface throws', async t => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1)]),
+  );
+  t.mock.method(device, 'releaseInterface', () => {
+    throw new Error('USB interface was already released');
+  });
+
+  await mtp.close();
+
+  assert.equal(device.opened, false);
+  assert.equal(mtp.state, 'closed');
+});
+
+test('a throwing log sink does not stop commands or USB cleanup', async () => {
+  const logger = {
+    debug() {
+      throw new Error('Log sink failed');
+    },
+  };
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1004, 1, countU32Fixture([1])),
+      response(OK, 1),
+      response(OK, 2),
+    ]),
+    { logLevel: 'debug', logger },
+  );
+
+  assert.deepEqual(await mtp.getStorageIDs(), [1]);
+  await mtp.close();
+  assert.equal(device.opened, false);
+});
+
+test('a rejecting async log sink does not leave unhandled rejections', async () => {
+  const logger = {
+    async debug() {
+      throw new Error('Log sink failed');
+    },
+  };
+  const { mtp } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1)]),
+    { logLevel: 'debug', logger },
+  );
+  await mtp.close();
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(mtp.state, 'closed');
+});
+
 test('sendObjectPropertyList sends a property list data container', async () => {
   const stream = concatBytes([response(OK, 0), response(OK, 1)]);
   const device = new FakeDevice(stream);
@@ -1788,6 +2358,146 @@ test('getObjectHandles sends storage, format and parent', async () => {
   );
 });
 
+test('listFolder returns the root files and folders in device order', async () => {
+  const storageId = 0x00010001;
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1007, 1, countU32Fixture([22, 11])),
+      response(OK, 1),
+      dataPacket(
+        0x1008,
+        2,
+        encodeObjectInfo({
+          filename: 'Photos',
+          format: OBJECT_FORMAT.ASSOCIATION,
+        }),
+      ),
+      response(OK, 2),
+      dataPacket(
+        0x1008,
+        3,
+        encodeObjectInfo({ filename: 'image.jpg', size: 4096 }),
+      ),
+      response(OK, 3),
+    ]),
+  );
+
+  const objects = await mtp.listFolder({ storageId });
+
+  assert.deepEqual(
+    objects.map(({ handle, filename, format, size }) => ({
+      handle,
+      filename,
+      format,
+      size,
+    })),
+    [
+      {
+        handle: 22,
+        filename: 'Photos',
+        format: OBJECT_FORMAT.ASSOCIATION,
+        size: 0,
+      },
+      {
+        handle: 11,
+        filename: 'image.jpg',
+        format: OBJECT_FORMAT.UNDEFINED,
+        size: 4096,
+      },
+    ],
+  );
+  assert.deepEqual(
+    device.writes
+      .slice(1)
+      .map(({ bytes }) => parseContainerPacket(new DataView(bytes.buffer)))
+      .map(({ codeValue, transactionID, parameters }) => [
+        codeValue,
+        transactionID,
+        parameters,
+      ]),
+    [
+      [0x1007, 1, [storageId, 0, 0xffffffff]],
+      [0x1008, 2, [22]],
+      [0x1008, 3, [11]],
+    ],
+  );
+});
+
+test('listFolder returns an empty array for a nested folder without metadata reads', async () => {
+  const storageId = 0x00010001;
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1007, 1, countU32Fixture([])),
+      response(OK, 1),
+    ]),
+  );
+
+  assert.deepEqual(
+    await mtp.listFolder({ storageId, parentObjectHandle: 55 }),
+    [],
+  );
+  assert.deepEqual(commandParameters(device, 1), [storageId, 0, 55]);
+  assert.equal(device.writes.length, 2);
+});
+
+test('listFolder propagates a device error when a child no longer exists', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1007, 1, countU32Fixture([42, 43])),
+      response(OK, 1),
+      response(0x2009, 2),
+    ]),
+  );
+
+  await assert.rejects(
+    () => mtp.listFolder({ storageId: 0x00010001, parentObjectHandle: 55 }),
+    error =>
+      error instanceof MtpResponseError && error.code === 'InvalidObjectHandle',
+  );
+  assert.equal(device.writes.length, 3);
+  assert.equal(mtp.isTransportHealthy(), true);
+});
+
+test('listFolder rejects invalid options before reading from the device', async () => {
+  const { mtp, device } = await openMtp(response(OK, 0));
+
+  await assert.rejects(() => mtp.listFolder({}), /storageId/);
+  await assert.rejects(
+    () => mtp.listFolder({ storageId: 0x00010001, parentObjectHandle: 0 }),
+    /parentObjectHandle/,
+  );
+  assert.equal(device.writes.length, 1);
+});
+
+test('listFolder rejects child reads queued behind CloseSession', async t => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1007, 1, countU32Fixture([9])),
+      response(OK, 1),
+      response(OK, 2),
+      dataPacket(0x1008, 3, encodeObjectInfo({ filename: 'stale.jpg' })),
+      response(OK, 3),
+    ]),
+  );
+  const releaseClose = holdCloseSessionTransfer(t, device);
+  const listing = assert.rejects(
+    mtp.listFolder({ storageId: 0x00010001 }),
+    /MTP session changed during this operation/,
+  );
+  const closing = mtp.closeSession();
+  // Let the list queue its first metadata request while CloseSession is pending.
+  await new Promise(resolve => setImmediate(resolve));
+  releaseClose();
+
+  await closing;
+  await listing;
+  assert.equal(device.writes.length, 3);
+});
+
 test('getNumObjects sends the storage, format and parent', async () => {
   const stream = concatBytes([response(OK, 0), response(OK, 1, [0])]);
   const device = new FakeDevice(stream);
@@ -1901,6 +2611,26 @@ test('closeSession sends no parameters and accepts SessionNotOpen', async () => 
   assert.deepEqual(commandParameters(device, 1), []);
 });
 
+test('read assembles a split header and retains the next container', async t => {
+  const device = new FakeDevice(
+    concatBytes([response(OK, 1), response(OK, 2, [42])]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  const transferIn = device.transferIn.bind(device);
+  let transfers = 0;
+  t.mock.method(device, 'transferIn', (endpoint, length) => {
+    transfers += 1;
+    return transferIn(endpoint, transfers === 1 ? 7 : length);
+  });
+
+  assert.equal((await mtp.read()).transactionID, 1);
+  const second = await mtp.read();
+  assert.equal(second.transactionID, 2);
+  assert.deepEqual(second.parameters, [42]);
+  assert.equal(transfers, 2);
+});
+
 test('read rejects a header with a length below 12', async () => {
   const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(headerPacket(11)));
   await mtp.ready;
@@ -1949,6 +2679,31 @@ test('write rejects a failed or stalled transfer', async () => {
   mtp.transportHealthy = true;
   mtp.device.transferOut = async () => ({ status: 'ok', bytesWritten: 0 });
   await assert.rejects(() => mtp.write(new Uint8Array([1])), /stalled/);
+});
+
+test('a stalled clearHalt does not hide the original write error', async t => {
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)));
+  await mtp.ready;
+  mtp.device.transferOut = async () => {
+    throw new Error('USB transfer failed.');
+  };
+  mtp.device.clearHalt = () => new Promise(() => {});
+  enableTimeoutMock(t);
+
+  const write = mtp.write(Uint8Array.of(1)).then(
+    () => null,
+    error => error,
+  );
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.runAll();
+
+  const error = await Promise.race([
+    write,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.ok(error instanceof Error);
+  assert.equal(error.message, 'USB transfer failed.');
 });
 
 test('sendObjectPropertyList sends the 64-bit size and zeroed handles', async () => {
@@ -2482,6 +3237,27 @@ test('setObjectProperty reads the descriptor when the datatype is omitted', asyn
   assert.deepEqual(device.writes[4].bytes.slice(12), u32Fixture(4));
 });
 
+test('setObjectProperty skips descriptor lookup when given the datatype', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1)]),
+  );
+
+  const result = await mtp.setObjectProperty(
+    9,
+    OBJECT_PROPERTY.OBJECT_SIZE,
+    4096,
+    { datatype: MTP_DATATYPE.UINT32 },
+  );
+
+  assert.equal(result.code, 'OK');
+  assert.equal(device.writes.length, 3);
+  assert.deepEqual(commandParameters(device, 1), [
+    9,
+    OBJECT_PROPERTY.OBJECT_SIZE,
+  ]);
+  assert.deepEqual(device.writes[2].bytes.slice(12), u32Fixture(4096));
+});
+
 test('object references round-trip through the reference commands', async () => {
   const { mtp, device } = await openMtp(
     concatBytes([
@@ -2544,6 +3320,288 @@ test('getPartialObject sends a 32-bit offset and returns the payload', async () 
   assert.deepEqual(commandParameters(device, 1), [9, 100, 3]);
 });
 
+test('getFileStream yields an object in bounded partial reads', async () => {
+  const info = encodeObjectInfo({ filename: 'clip.mp4', size: 5 });
+  const stream = concatBytes([
+    response(OK, 0),
+    dataPacket(0x1008, 1, info),
+    response(OK, 1),
+    dataPacket(0x101b, 2, Uint8Array.of(1, 2)),
+    response(OK, 2),
+    dataPacket(0x101b, 3, Uint8Array.of(3, 4)),
+    response(OK, 3),
+    dataPacket(0x101b, 4, Uint8Array.of(5)),
+    response(OK, 4),
+  ]);
+  const { mtp, device } = await openMtp(stream);
+  const chunks = [];
+
+  for await (const chunk of mtp.getFileStream(9, { chunkSize: 2 })) {
+    chunks.push(chunk);
+  }
+
+  assert.deepEqual(chunks, [
+    Uint8Array.of(1, 2),
+    Uint8Array.of(3, 4),
+    Uint8Array.of(5),
+  ]);
+  assert.deepEqual(
+    [1, 2, 3, 4].map(index => commandParameters(device, index)),
+    [[9], [9, 0, 2], [9, 2, 2], [9, 4, 1]],
+  );
+});
+
+test('getFileStream continues after a short 32-bit partial read', async () => {
+  const info = encodeObjectInfo({ filename: 'clip.mp4', size: 3 });
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1008, 1, info),
+      response(OK, 1),
+      dataPacket(0x101b, 2, Uint8Array.of(1)),
+      response(OK, 2, [1]),
+      dataPacket(0x101b, 3, Uint8Array.of(2, 3)),
+      response(OK, 3, [2]),
+    ]),
+  );
+  const chunks = [];
+
+  for await (const chunk of mtp.getFileStream(9, { chunkSize: 2 })) {
+    chunks.push(chunk);
+  }
+
+  assert.deepEqual(chunks, [Uint8Array.of(1), Uint8Array.of(2, 3)]);
+  assert.deepEqual(commandParameters(device, 2), [9, 0, 2]);
+  assert.deepEqual(commandParameters(device, 3), [9, 1, 2]);
+});
+
+test('getFileStream rejects zero progress before the declared object size', async () => {
+  const info = encodeObjectInfo({ filename: 'clip.mp4', size: 3 });
+  const stream = concatBytes([
+    response(OK, 0),
+    dataPacket(0x1008, 1, info),
+    response(OK, 1),
+    dataPacket(0x101b, 2, Uint8Array.of(1)),
+    response(OK, 2, [1]),
+    response(OK, 3, [0]),
+  ]);
+  const { mtp, device } = await openMtp(stream);
+  const chunks = [];
+  const download = async () => {
+    for await (const chunk of mtp.getFileStream(9, { chunkSize: 2 })) {
+      chunks.push(chunk);
+    }
+  };
+
+  await assert.rejects(download, /Object ended after 1 of 3 bytes/);
+  assert.deepEqual(chunks, [Uint8Array.of(1)]);
+  assert.deepEqual(commandParameters(device, 3), [9, 1, 2]);
+  assert.equal(device.writes.length, 4);
+});
+
+test('getFileStream rejects data beyond the requested partial length', async () => {
+  const info = encodeObjectInfo({ filename: 'clip.mp4', size: 3 });
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1008, 1, info),
+      response(OK, 1),
+      dataPacket(0x101b, 2, Uint8Array.of(1, 2)),
+      response(OK, 2, [2]),
+    ]),
+  );
+
+  await assert.rejects(
+    mtp.getFileStream(9, { chunkSize: 1 }).next(),
+    /device returned 2 bytes for a 1-byte partial read/,
+  );
+  assert.equal(device.writes.length, 3);
+});
+
+test('getFileStream reads past 4 GiB with the 64-bit partial command', async t => {
+  const chunkSize = 1024 * 1024;
+  const first = new Uint8Array(chunkSize);
+  first[0] = 1;
+  const short = Uint8Array.of(2);
+  const last = Uint8Array.of(3);
+  const fixture = concatBytes([
+    response(OK, 0),
+    dataPacket(0x1008, 1, encodeObjectInfo({ size: 0xffffffff })),
+    response(OK, 1),
+    dataPacket(0x9803, 2, u32(2, 1)),
+    response(OK, 2),
+    dataPacket(0x95c1, 3, first),
+    response(OK, 3),
+    dataPacket(0x95c1, 4, short),
+    response(OK, 4, [1]),
+    dataPacket(0x95c1, 5, last),
+    response(OK, 5, [1]),
+  ]);
+  const { mtp, device } = await openMtp(fixture);
+  const executeForData = mtp._executeForData.bind(mtp);
+  const repeatedChunk = new ArrayBuffer(chunkSize);
+  t.mock.method(
+    mtp,
+    '_executeForData',
+    (code, params, expectedSessionGeneration) => {
+      // Reuse a buffer for the intervening 4095 reads.
+      if (code.value === 0x95c1 && params[1] > 0 && params[2] === 0) {
+        assert.equal(params[3], chunkSize);
+        return repeatedChunk;
+      }
+      return executeForData(code, params, expectedSessionGeneration);
+    },
+  );
+  const stream = mtp.getFileStream(9, { chunkSize });
+  let count = 0;
+  let bytes = 0;
+  for await (const chunk of stream) {
+    if (count === 0) {
+      assert.equal(chunk.byteLength, first.byteLength);
+      assert.deepEqual(chunk, first);
+    }
+    if (count === 4096) {
+      assert.deepEqual(chunk, short);
+    }
+    if (count === 4097) {
+      assert.deepEqual(chunk, last);
+    }
+    count += 1;
+    bytes += chunk.byteLength;
+  }
+
+  assert.equal(count, 4098);
+  assert.equal(bytes, 0x100000002);
+  assert.deepEqual(
+    device.writes
+      .slice(1)
+      .map(({ bytes }) =>
+        new DataView(
+          bytes.buffer,
+          bytes.byteOffset,
+          bytes.byteLength,
+        ).getUint16(6, true),
+      ),
+    [0x1008, 0x9803, 0x95c1, 0x95c1, 0x95c1],
+  );
+  assert.deepEqual(commandParameters(device, 2), [9, 0xdc04]);
+  assert.deepEqual(commandParameters(device, 3), [9, 0, 0, chunkSize]);
+  assert.deepEqual(commandParameters(device, 4), [9, 0, 1, 2]);
+  assert.deepEqual(commandParameters(device, 5), [9, 1, 1, 1]);
+});
+
+test('getFileStream does not request the next chunk after recovery', async () => {
+  const device = new RecoveryFakeDevice(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1008, 1, encodeObjectInfo({ size: 4 })),
+      response(OK, 1),
+      dataPacket(0x101b, 2, Uint8Array.of(1, 2)),
+      response(OK, 2),
+    ]),
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x101b, 1, Uint8Array.of(3, 4)),
+      response(OK, 1),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  const stream = mtp.getFileStream(9, { chunkSize: 2 });
+  assert.deepEqual((await stream.next()).value, Uint8Array.of(1, 2));
+
+  device.useRecovery = true;
+  await mtp.recover();
+  const writesAfterRecovery = device.writes.length;
+
+  await assert.rejects(
+    stream.next(),
+    /MTP session changed during this operation/,
+  );
+  assert.equal(device.writes.length, writesAfterRecovery);
+  assert.equal(mtp.isTransportHealthy(), true);
+});
+
+test('getFileStream rejects a large size lookup queued behind CloseSession', async t => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1008, 1, encodeObjectInfo({ size: 0xffffffff })),
+      response(OK, 1),
+      response(OK, 2),
+      dataPacket(0x9803, 3, u32(0xffffffff, 0)),
+      response(OK, 3),
+      dataPacket(0x101b, 4, Uint8Array.of(1)),
+      response(OK, 4),
+    ]),
+  );
+  const releaseClose = holdCloseSessionTransfer(t, device);
+  const reading = assert.rejects(
+    mtp.getFileStream(9, { chunkSize: 1 }).next(),
+    /MTP session changed during this operation/,
+  );
+  const closing = mtp.closeSession();
+  // Let the stream queue its size lookup while CloseSession is pending.
+  await new Promise(resolve => setImmediate(resolve));
+  releaseClose();
+
+  await closing;
+  await reading;
+  assert.equal(device.writes.length, 3);
+});
+
+test('getFileStream keeps the 32-bit partial command at the exact size limit', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1008, 1, encodeObjectInfo({ size: 0xffffffff })),
+      response(OK, 1),
+      dataPacket(0x9803, 2, u32(0xffffffff, 0)),
+      response(OK, 2),
+      dataPacket(0x101b, 3, Uint8Array.of(1)),
+      response(OK, 3),
+    ]),
+  );
+  const stream = mtp.getFileStream(9, { chunkSize: 1 });
+
+  assert.deepEqual(await stream.next(), {
+    done: false,
+    value: Uint8Array.of(1),
+  });
+  await stream.return();
+  assert.deepEqual(commandParameters(device, 3), [9, 0, 1]);
+});
+
+test('getFileStream rejects unusable 64-bit object size data', async () => {
+  for (const size of [u32(2), u32(10, 0)]) {
+    const { mtp, device } = await openMtp(
+      concatBytes([
+        response(OK, 0),
+        dataPacket(0x1008, 1, encodeObjectInfo({ size: 0xffffffff })),
+        response(OK, 1),
+        dataPacket(0x9803, 2, size),
+        response(OK, 2),
+      ]),
+    );
+    await assert.rejects(mtp.getFileStream(9).next(), RangeError);
+    assert.equal(device.writes.length, 3);
+    assert.equal(mtp.isTransportHealthy(), true);
+  }
+});
+
+test('getFileStream rejects a chunk that cannot fit in a container', async () => {
+  const { mtp, device } = await openMtp(response(OK, 0), {
+    maxContainerLength: 0xffffffff + 12,
+  });
+
+  await assert.rejects(
+    mtp.getFileStream(9, { chunkSize: 0xffffffff }).next(),
+    RangeError,
+  );
+  assert.equal(device.writes.length, 1);
+});
+
 test('storage, protection and capture commands use the standard parameters', async () => {
   const { mtp, device } = await openMtp(
     concatBytes([
@@ -2578,21 +3636,37 @@ test('storage, protection and capture commands use the standard parameters', asy
   assert.deepEqual(commandParameters(device, 6), [9]);
 });
 
-test('resetDevice and powerDown end the session and poison the transport', async () => {
-  const reset = await openMtp(concatBytes([response(OK, 0), response(OK, 1)]));
+for (const [method, code] of [
+  ['resetDevice', 0x1010],
+  ['powerDown', 0x1013],
+]) {
+  test(`${method} ends the session before the next queued command`, async () => {
+    const { mtp, device } = await openMtp(
+      concatBytes([
+        response(OK, 0),
+        response(OK, 1),
+        dataPacket(0x1004, 2, countU32Fixture([0x00010001])),
+        response(OK, 2),
+      ]),
+    );
 
-  const resetResponse = await reset.mtp.resetDevice();
-  assert.equal(resetResponse.code, 'OK');
-  assert.equal(reset.mtp.sessionOpen, false);
-  assert.equal(reset.mtp.isTransportHealthy(), false);
+    const ending = mtp[method]();
+    const next = assert.rejects(
+      mtp.getStorageIDs(),
+      /transport is out of sync/,
+    );
 
-  const power = await openMtp(concatBytes([response(OK, 0), response(OK, 1)]));
-
-  const powerResponse = await power.mtp.powerDown();
-  assert.equal(powerResponse.code, 'OK');
-  assert.equal(power.mtp.sessionOpen, false);
-  assert.equal(power.mtp.isTransportHealthy(), false);
-});
+    assert.equal((await ending).code, 'OK');
+    await next;
+    assert.equal(mtp.sessionOpen, false);
+    assert.equal(mtp.isTransportHealthy(), false);
+    assert.equal(device.writes.length, 2);
+    assert.deepEqual(
+      device.writes[1].bytes,
+      new Uint8Array(buildContainerPacket(1, { type: COMMAND_BLOCK, code })),
+    );
+  });
+}
 
 test('setObjectPropertyList sends a property list without command parameters', async () => {
   const { mtp, device } = await openMtp(
@@ -2638,7 +3712,7 @@ test('readEvent rejects a non-event container and poisons the transport', async 
   assert.equal(mtp.isTransportHealthy(), false);
 });
 
-test('readEvent reports a timeout and poisons the transport', async () => {
+test('readEvent on bulk IN reports a timeout and poisons the transport', async () => {
   const { mtp } = await openMtp(concatBytes([response(OK, 0)]));
 
   await assert.rejects(
@@ -2646,6 +3720,183 @@ test('readEvent reports a timeout and poisons the transport', async () => {
     /MTP transfer deadline exceeded/,
   );
   assert.equal(mtp.isTransportHealthy(), false);
+});
+
+test('readEvent uses interrupt IN while a bulk command runs', async t => {
+  const device = new InterruptEventFakeDevice(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1004, 1, countU32Fixture([0x00010001])),
+      response(OK, 1),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  enableTimeoutMock(t);
+
+  const reading = mtp.readEvent(25);
+  const eventOutcome = reading.catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.completeEventReads.length, 1);
+
+  const storages = await Promise.race([
+    mtp.getStorageIDs(),
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.deepEqual(storages, [0x00010001]);
+
+  device.completeEventReads[0](eventPacket(1, EVENT_CODE.OBJECT_ADDED));
+  const event = await eventOutcome;
+  assert.equal(event.codeValue, EVENT_CODE.OBJECT_ADDED);
+  assert.equal(event.transactionID, 1);
+  assert.equal(mtp.isTransportHealthy(), true);
+});
+
+test('readEvent reuses the pending interrupt transfer after a timeout', async t => {
+  const device = new InterruptEventFakeDevice(response(OK, 0));
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  enableTimeoutMock(t);
+
+  const firstOutcome = mtp.readEvent(25).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.completeEventReads.length, 1);
+  await assert.rejects(
+    () => mtp.readEvent(25),
+    /already waiting for an MTP event/,
+  );
+
+  t.mock.timers.tick(25);
+  const error = await Promise.race([
+    firstOutcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.equal(error?.message, 'Timed out waiting for an MTP event.');
+  assert.equal(mtp.isTransportHealthy(), true);
+
+  const secondOutcome = mtp.readEvent(25).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.completeEventReads.length, 1);
+  device.completeEventReads[0](
+    eventPacket(0xffffffff, EVENT_CODE.OBJECT_REMOVED),
+  );
+  assert.equal((await secondOutcome).codeValue, EVENT_CODE.OBJECT_REMOVED);
+});
+
+test('readEvent delivers one interrupt event that arrived between waits', async t => {
+  const device = new InterruptEventFakeDevice(response(OK, 0));
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  enableTimeoutMock(t);
+
+  const timeout = assert.rejects(
+    mtp.readEvent(25),
+    /Timed out waiting for an MTP event/,
+  );
+  t.mock.timers.tick(25);
+  await timeout;
+  device.completeEventReads[0](eventPacket(0, EVENT_CODE.OBJECT_ADDED));
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal((await mtp.readEvent(25)).codeValue, EVENT_CODE.OBJECT_ADDED);
+  assert.equal(device.completeEventReads.length, 1);
+
+  const reading = mtp.readEvent(25);
+  assert.equal(device.completeEventReads.length, 2);
+  device.completeEventReads[1](eventPacket(0, EVENT_CODE.OBJECT_REMOVED));
+  assert.equal((await reading).codeValue, EVENT_CODE.OBJECT_REMOVED);
+});
+
+test('readEvent rejects invalid interrupt frames and keeps bulk healthy', async t => {
+  const device = new InterruptEventFakeDevice(response(OK, 0));
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  enableTimeoutMock(t);
+
+  const frames = [
+    new Uint8Array(8),
+    headerPacket(24),
+    response(OK, 0),
+    new Uint8Array(
+      buildContainerPacket(0, {
+        type: EVENT_BLOCK,
+        code: EVENT_CODE.OBJECT_ADDED,
+        payload: [1, 2, 3, 4],
+      }),
+    ),
+  ];
+  for (const [readIndex, bytes] of frames.entries()) {
+    const outcome = mtp.readEvent(25).catch(error => error);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(device.completeEventReads.length, readIndex + 1);
+    device.completeEventReads[readIndex](bytes);
+    const error = await outcome;
+    assert.match(error.message, /Invalid MTP event container/);
+    assert.equal(mtp.isTransportHealthy(), true);
+  }
+});
+
+test('readEvent discards an old interrupt transfer when the device recovers', async t => {
+  const device = new InterruptEventFakeDevice(response(OK, 0), response(OK, 0));
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  enableTimeoutMock(t);
+
+  const oldOutcome = mtp.readEvent(25).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.completeEventReads.length, 1);
+
+  device.useRecovery = true;
+  const recovered = await Promise.race([
+    mtp.recover(),
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.equal(recovered, mtp);
+  const oldError = await Promise.race([
+    oldOutcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.match(oldError?.message ?? '', /MTP device connection changed/);
+
+  const newOutcome = mtp.readEvent(25).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.completeEventReads.length, 2);
+
+  device.completeEventReads[0](eventPacket(0, EVENT_CODE.OBJECT_ADDED));
+  const earlyOutcome = await Promise.race([
+    newOutcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.equal(earlyOutcome, null);
+
+  device.completeEventReads[1](eventPacket(0, EVENT_CODE.OBJECT_REMOVED));
+  assert.equal((await newOutcome).codeValue, EVENT_CODE.OBJECT_REMOVED);
+});
+
+test('close releases a pending interrupt event waiter', async t => {
+  const device = new InterruptEventFakeDevice(
+    concatBytes([response(OK, 0), response(OK, 1)]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  enableTimeoutMock(t);
+
+  const waiting = assert.rejects(
+    mtp.readEvent(25),
+    /MTP device connection changed/,
+  );
+  await mtp.close();
+  await waiting;
+
+  assert.equal(device.opened, false);
+  device.completeEventReads[0](eventPacket(0, EVENT_CODE.OBJECT_ADDED));
+  await assert.rejects(() => mtp.readEvent(25), /device is closing/);
 });
 
 test('recover reopens the transport and starts a new session', async () => {
@@ -2673,6 +3924,138 @@ test('recover reopens the transport and starts a new session', async () => {
   assert.equal(mtp.isTransportHealthy(), true);
   assert.equal(mtp.sessionOpen, true);
   assert.deepEqual(await mtp.getStorageIDs(), [1, 2]);
+});
+
+test('recover blocks new commands until the OpenSession response arrives', async t => {
+  const device = new RecoveryFakeDevice(
+    response(OK, 0),
+    concatBytes([dataPacket(0x1004, 1, countU32Fixture([1])), response(OK, 1)]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+
+  let completeOpen;
+  const openResponse = new Promise(resolve => {
+    completeOpen = resolve;
+  });
+  const transferIn = device.transferIn.bind(device);
+  let opening = true;
+  t.mock.method(device, 'transferIn', (endpoint, length) => {
+    if (opening) {
+      opening = false;
+      return openResponse;
+    }
+    return transferIn(endpoint, length);
+  });
+  device.useRecovery = true;
+
+  const recovery = mtp.recover();
+  await new Promise(resolve => setImmediate(resolve));
+  const healthyWhileOpening = mtp.isTransportHealthy();
+  const attemptedCommand = mtp.getStorageIDs().catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  const writesWhileOpening = device.writes.length;
+  completeOpen({ status: 'ok', data: new DataView(response(OK, 0).buffer) });
+  await recovery;
+  const outcome = await attemptedCommand;
+
+  assert.equal(healthyWhileOpening, false);
+  assert.equal(writesWhileOpening, 2);
+  assert.match(outcome?.message ?? '', /transport is out of sync/);
+  assert.deepEqual(await mtp.getStorageIDs(), [1]);
+});
+
+test('recover waits for USB initialization before reopening', async t => {
+  const device = new FakeDevice(response(OK, 0));
+  const open = device.open.bind(device);
+  let finishInitialization;
+  const initializing = new Promise(resolve => {
+    finishInitialization = resolve;
+  });
+  let openCount = 0;
+  t.mock.method(device, 'open', async () => {
+    openCount += 1;
+    if (openCount === 1) {
+      await initializing;
+    }
+    await open();
+  });
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  const recovered = mtp.recover();
+  await new Promise(resolve => setImmediate(resolve));
+  const opensWhileInitializing = openCount;
+  finishInitialization();
+  await mtp.ready;
+  await recovered;
+
+  assert.equal(opensWhileInitializing, 1);
+  assert.equal(openCount, 2);
+  assert.equal(mtp.sessionOpen, true);
+});
+
+test('recover ignores a late partial completion from a timed-out write', async t => {
+  const device = new RecoveryFakeDevice(
+    response(OK, 0),
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1004, 1, countU32Fixture([1, 2])),
+      response(OK, 1),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device, { writeTimeoutMs: 25 });
+  await mtp.ready;
+  await mtp.openSession();
+
+  let completeWrite;
+  const oldTransfer = new Promise(resolve => {
+    completeWrite = resolve;
+  });
+  const transferOut = device.transferOut.bind(device);
+  device.transferOut = async (endpoint, bytes) => {
+    const shouldStall = device.writes.length === 1;
+    const result = await transferOut(endpoint, bytes);
+    return shouldStall ? oldTransfer : result;
+  };
+  enableTimeoutMock(t);
+
+  const timedOut = assert.rejects(
+    mtp.deleteObject(9),
+    /Timed out waiting for the MTP device to accept data/,
+  );
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.writes.length, 2);
+  t.mock.timers.tick(25);
+  await timedOut;
+
+  assert.equal(mtp.isTransportHealthy(), false);
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+  assert.equal(device.writes.length, 2);
+
+  device.useRecovery = true;
+  await mtp.recover();
+
+  completeWrite({ status: 'ok', bytesWritten: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(mtp.isTransportHealthy(), true);
+  assert.deepEqual(await mtp.getStorageIDs(), [1, 2]);
+  const commands = device.writes.map(({ bytes }) => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const packet = parseContainerPacket(view);
+    return [
+      packet.typeValue,
+      packet.codeValue,
+      packet.transactionID,
+      packet.parameters,
+    ];
+  });
+  assert.deepEqual(commands, [
+    [COMMAND_BLOCK, 0x1002, 0, [1]],
+    [COMMAND_BLOCK, 0x100b, 1, [9]],
+    [COMMAND_BLOCK, 0x1002, 0, [1]],
+    [COMMAND_BLOCK, 0x1004, 1, []],
+  ]);
 });
 
 test('recover rejects a second concurrent call', async () => {
@@ -3013,21 +4396,22 @@ test('getThumb returns an empty array when the device sends no data phase', asyn
   assert.deepEqual(commandParameters(device, 1), [7]);
 });
 
-test('streaming upload writes chunks in order and reports progress', async () => {
+test('streaming upload splits source chunks and reports bytes sent', async () => {
   const stream = concatBytes([
     response(OK, 0),
     response(OK, 1, [0x00010001, 0xffffffff, 77]),
     response(OK, 2),
   ]);
   const device = new FakeDevice(stream);
-  const mtp = new Mtp(0x1234, 0x5678, device);
+  const mtp = new Mtp(0x1234, 0x5678, device, { writeChunkSize: 16 });
   await mtp.ready;
   await mtp.openSession();
 
   const progress = [];
+  const payload = Uint8Array.from({ length: 22 }, (_, index) => index + 1);
   async function* source() {
-    yield Uint8Array.of(1, 2);
-    yield Uint8Array.of(3);
+    yield payload.subarray(0, 21);
+    yield payload.subarray(21);
   }
 
   const handle = await mtp.uploadFile({
@@ -3035,24 +4419,36 @@ test('streaming upload writes chunks in order and reports progress', async () =>
     parentObjectHandle: 0xffffffff,
     filename: 'stream.bin',
     data: source(),
-    size: 3,
+    size: payload.byteLength,
     onProgress: sent => progress.push(sent),
   });
 
   assert.equal(handle, 77);
-  assert.deepEqual(progress, [2, 3]);
+  assert.deepEqual(progress, [4, 20, 21, 22]);
 
-  const dataHeader = new DataView(
-    device.writes[4].bytes.buffer,
-    device.writes[4].bytes.byteOffset,
-    device.writes[4].bytes.byteLength,
+  const sendObjectIndex = device.writes.findIndex(({ bytes }) => {
+    if (bytes.byteLength !== 12) {
+      return false;
+    }
+    const packet = new DataView(
+      bytes.buffer,
+      bytes.byteOffset,
+      bytes.byteLength,
+    );
+    return (
+      packet.getUint16(4, true) === COMMAND_BLOCK &&
+      packet.getUint16(6, true) === 0x100d
+    );
+  });
+  assert.notEqual(sendObjectIndex, -1);
+  const packets = device.writes
+    .slice(sendObjectIndex + 1)
+    .map(({ bytes }) => bytes);
+  assert.deepEqual(
+    packets.map(packet => packet.byteLength),
+    [16, 16, 1, 1],
   );
-  assert.equal(dataHeader.getUint32(0, true), 15);
-  assert.equal(dataHeader.getUint16(4, true), DATA_BLOCK);
-  assert.equal(dataHeader.getUint16(6, true), 0x100d);
-  assert.equal(dataHeader.getUint32(8, true), 2);
-  assert.deepEqual(device.writes[4].bytes.slice(12), Uint8Array.of(1, 2));
-  assert.deepEqual(device.writes[5].bytes, Uint8Array.of(3));
+  assert.deepEqual(concatBytes(packets), dataPacket(0x100d, 2, payload));
 });
 
 test('uploadFile rejects a short streaming source', async () => {
@@ -3104,6 +4500,64 @@ test('uploadFile requires a size for an AsyncIterable', async () => {
     /size is required/,
   );
   assert.equal(device.writes.length, 1);
+});
+
+test('uploadFile rejects an overflowing container length before sending metadata', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1, [1, 0xffffffff, 77])]),
+  );
+  let iterations = 0;
+  const source = {
+    async *[Symbol.asyncIterator]() {
+      iterations += 1;
+      yield Uint8Array.of(7);
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      mtp.uploadFile({
+        storageId: 1,
+        parentObjectHandle: 0xffffffff,
+        filename: 'oversized.bin',
+        data: source,
+        size: 0xfffffff4,
+      }),
+    {
+      name: 'RangeError',
+      message: 'Upload size must be at most 4294967283 bytes.',
+    },
+  );
+  assert.equal(iterations, 0);
+  assert.equal(device.writes.length, 1);
+  assert.equal(mtp.transportHealthy, true);
+});
+
+test('uploadFile can encode the largest representable data container', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1, [1, 0xffffffff, 77])]),
+  );
+  async function* source() {
+    yield Uint8Array.of(7);
+  }
+
+  await assert.rejects(
+    () =>
+      mtp.uploadFile({
+        storageId: 1,
+        parentObjectHandle: 0xffffffff,
+        filename: 'largest.bin',
+        data: source(),
+        size: 0xfffffff3,
+      }),
+    /expected 4294967283 bytes/,
+  );
+  const { bytes } = device.writes.at(-1);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(view.getUint32(0, true), 0xffffffff);
+  assert.equal(view.getUint16(4, true), DATA_BLOCK);
+  assert.equal(view.getUint16(6, true), 0x100d);
+  assert.equal(view.getUint8(12), 7);
 });
 
 test('uploadFile honors an abort before the data phase', async () => {
@@ -3162,6 +4616,291 @@ test('an aborted streaming upload marks the transport unhealthy', async () => {
   assert.equal(mtp.transportHealthy, false);
 });
 
+test('the upload deadline stops a source that continues to produce data', async t => {
+  const device = new FakeDevice(
+    concatBytes([
+      response(OK, 0),
+      response(OK, 1, [0x00010001, 0xffffffff, 77]),
+      response(OK, 2),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device, { uploadDeadlineMs: 25 });
+  await mtp.ready;
+  await mtp.openSession();
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let sourceClosed = false;
+  const source = async function* () {
+    try {
+      for (const value of [1, 2, 3]) {
+        now += 10;
+        yield Uint8Array.of(value);
+      }
+    } finally {
+      sourceClosed = true;
+    }
+  };
+
+  await assert.rejects(
+    () =>
+      mtp.uploadFile({
+        storageId: 0x00010001,
+        parentObjectHandle: 0xffffffff,
+        filename: 'slow.bin',
+        data: source(),
+        size: 3,
+      }),
+    /MTP upload deadline exceeded/,
+  );
+
+  const [first, second] = device.writes.slice(4).map(write => write.bytes);
+  assert.deepEqual(
+    [...first, ...second],
+    [...dataPacket(0x100d, 2, Uint8Array.of(1, 2, 3)).slice(0, -1)],
+  );
+  assert.equal(device.writes.length, 6);
+  assert.equal(sourceClosed, true);
+  assert.equal(mtp.isTransportHealthy(), false);
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+});
+
+test('the upload deadline bounds a pending USB write', async t => {
+  const device = new FakeDevice(
+    concatBytes([
+      response(OK, 0),
+      response(OK, 1, [0x00010001, 0xffffffff, 77]),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device, { uploadDeadlineMs: 25 });
+  await mtp.ready;
+  await mtp.openSession();
+  const write = device.transferOut.bind(device);
+  let stalled = false;
+  t.mock.method(device, 'transferOut', (endpoint, bytes) => {
+    if (device.writes.length === 4) {
+      stalled = true;
+      return new Promise(() => {});
+    }
+    return write(endpoint, bytes);
+  });
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  enableTimeoutMock(t);
+
+  const outcome = mtp
+    .uploadFile({
+      storageId: 0x00010001,
+      parentObjectHandle: 0xffffffff,
+      filename: 'stalled.bin',
+      data: Uint8Array.of(1),
+    })
+    .catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stalled, true);
+  t.mock.timers.tick(25);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(resolve)),
+  ]);
+  assert.match(error?.message ?? '', /MTP upload deadline exceeded/);
+  assert.deepEqual(device.clearedHalt, { direction: 'out', endpointNumber: 2 });
+  assert.equal(mtp.isTransportHealthy(), false);
+});
+
+test('the upload deadline bounds the final response wait', async t => {
+  const device = new FakeDevice(
+    concatBytes([
+      response(OK, 0),
+      response(OK, 1, [0x00010001, 0xffffffff, 77]),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device, { uploadDeadlineMs: 25 });
+  await mtp.ready;
+  await mtp.openSession();
+  let waitingForResponse = false;
+  t.mock.method(device, 'transferIn', () => {
+    waitingForResponse = true;
+    return new Promise(() => {});
+  });
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  enableTimeoutMock(t);
+
+  const outcome = mtp
+    .uploadFile({
+      storageId: 0x00010001,
+      parentObjectHandle: 0xffffffff,
+      filename: 'pending-response.bin',
+      data: Uint8Array.of(1),
+    })
+    .catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(waitingForResponse, true);
+  assert.deepEqual(
+    device.writes.at(-1).bytes,
+    dataPacket(0x100d, 2, Uint8Array.of(1)),
+  );
+  t.mock.timers.tick(25);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(resolve)),
+  ]);
+  assert.match(error?.message ?? '', /MTP upload deadline exceeded/);
+  assert.deepEqual(device.clearedHalt, { direction: 'in', endpointNumber: 1 });
+  assert.equal(mtp.isTransportHealthy(), false);
+});
+
+test('uploadFile times out waiting for its source and poisons the transport', async t => {
+  const stream = concatBytes([
+    response(OK, 0),
+    response(OK, 1, [0x00010001, 0xffffffff, 77]),
+  ]);
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream), {
+    uploadSourceTimeoutMs: 25,
+  });
+  await mtp.ready;
+  await mtp.openSession();
+
+  const source = {
+    [Symbol.asyncIterator]() {
+      return {
+        next: () => new Promise(() => {}),
+        return: async () => ({ done: true }),
+      };
+    },
+  };
+  enableTimeoutMock(t);
+
+  const outcome = mtp
+    .uploadFile({
+      storageId: 0x00010001,
+      parentObjectHandle: 0xffffffff,
+      filename: 'stalled.bin',
+      data: source,
+      size: 1,
+    })
+    .then(
+      () => null,
+      error => error,
+    );
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(24);
+  const earlyOutcome = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.equal(earlyOutcome, null);
+  t.mock.timers.tick(1);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.ok(error instanceof Error);
+  assert.equal(
+    error.message,
+    'Timed out waiting for data from the upload source.',
+  );
+  assert.equal(mtp.transportHealthy, false);
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+});
+
+test('uploadFile uses a 30000 ms default source timeout', async t => {
+  const stream = concatBytes([
+    response(OK, 0),
+    response(OK, 1, [0x00010001, 0xffffffff, 77]),
+  ]);
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream));
+  await mtp.ready;
+  await mtp.openSession();
+
+  const source = {
+    [Symbol.asyncIterator]() {
+      return { next: () => new Promise(() => {}) };
+    },
+  };
+  enableTimeoutMock(t);
+
+  const outcome = mtp
+    .uploadFile({
+      storageId: 0x00010001,
+      parentObjectHandle: 0xffffffff,
+      filename: 'stalled-default.bin',
+      data: source,
+      size: 1,
+    })
+    .then(
+      () => null,
+      error => error,
+    );
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(29999);
+  const earlyOutcome = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.equal(earlyOutcome, null);
+  t.mock.timers.tick(1);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.ok(error instanceof Error);
+  assert.equal(
+    error.message,
+    'Timed out waiting for data from the upload source.',
+  );
+  assert.equal(mtp.transportHealthy, false);
+});
+
+test('uploadFile aborts while waiting for a source chunk', async () => {
+  const stream = concatBytes([
+    response(OK, 0),
+    response(OK, 1, [0x00010001, 0xffffffff, 77]),
+  ]);
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream));
+  await mtp.ready;
+  await mtp.openSession();
+
+  const controller = new AbortController();
+  let nextCalled = false;
+  let returnCalled = false;
+  const source = {
+    [Symbol.asyncIterator]() {
+      return {
+        next: () => {
+          nextCalled = true;
+          return new Promise(() => {});
+        },
+        return: async () => {
+          returnCalled = true;
+          return { done: true };
+        },
+      };
+    },
+  };
+  const upload = mtp.uploadFile({
+    storageId: 0x00010001,
+    parentObjectHandle: 0xffffffff,
+    filename: 'aborted-source.bin',
+    data: source,
+    size: 1,
+    signal: controller.signal,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(nextCalled, true);
+
+  controller.abort();
+  await assert.rejects(upload, error => error.name === 'AbortError');
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(returnCalled, true);
+  assert.equal(mtp.transportHealthy, false);
+});
+
 test('transport health rejects the next command after a transfer error', async () => {
   const stream = concatBytes([response(OK, 0)]);
   const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream));
@@ -3194,6 +4933,43 @@ test('a data-block transaction mismatch marks the transport unhealthy', async ()
     /Unexpected data-block transaction ID/,
   );
   assert.equal(mtp.transportHealthy, false);
+});
+
+test('a stale partial-read error cannot trigger a retry', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      response(0x2006, 7),
+      dataPacket(0x95c1, 2, Uint8Array.of(1)),
+      response(OK, 2),
+    ]),
+  );
+
+  await assert.rejects(
+    () => mtp.getPartial(9, 0, 1),
+    /Unexpected transaction ID 7 \(expected 1\)/,
+  );
+  assert.equal(mtp.isTransportHealthy(), false);
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+  assert.equal(device.writes.length, 2);
+});
+
+test('a data block for another operation marks the transport unhealthy', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1007, 1, countU32Fixture([1])),
+      response(OK, 1),
+    ]),
+  );
+
+  await assert.rejects(
+    () => mtp.getStorageIDs(),
+    /Unexpected data-block operation GetObjectHandles \(expected GetStorageIDs\)/,
+  );
+  assert.equal(mtp.isTransportHealthy(), false);
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+  assert.equal(device.writes.length, 2);
 });
 
 test('isSupported accepts Chromium with WebUSB', () => {

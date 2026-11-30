@@ -12,10 +12,20 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Script } from 'node:vm';
 
 import { build } from 'vite';
 
 const packageRoot = fileURLToPath(new URL('..', import.meta.url));
+
+test('the standalone demo parses as a classic script', async () => {
+  const source = await readFile(
+    new URL('../_site/demo.js', import.meta.url),
+    'utf8',
+  );
+
+  assert.doesNotThrow(() => new Script(source, { filename: 'demo.js' }));
+});
 
 test('the browser entry contains no usb import', async () => {
   const source = await readFile(

@@ -3,31 +3,50 @@
 ## Project layout
 
 ```text
-src/mtp.js                 browser-safe library entry point
-src/node.js                Node.js entry that installs the usb shim
-src/mtp.d.ts               hand-written TypeScript declarations
-src/usb.d.ts               type shim for the usb package
-test/mtp.test.js           unit tests with a fake USB device
-test/usb.test.js           dependency contract tests for usb
-test/browser.test.js       browser entry and Vite build tests
-test/types/consumer.ts     TypeScript consumer fixture
-e2e/device.test.js         physical-device WebUSB tests with Puppeteer
-e2e/fixture.html           test page for the E2E suite
-e2e/server.js              local HTTP server for the E2E page
-scripts/manual-test.js     hardware smoke test
-scripts/build-demo.js      builds the standalone demo bundle
-scripts/release.sh         releases a version and publishes it
-_site/index.html           browser demo page
-_site/script.js            browser demo source logic
-_site/demo.js              generated standalone demo bundle
-_site/style.css            browser demo styles
-_site/img/logo.svg         generated demo logo
-img/logo.svg               project logo and favicon source
-docs/                      user and maintainer guides
-Makefile                   developer commands
-tsconfig.json              JavaScript type-check options
-tsconfig.types.json        TypeScript fixture options
+src/mtp.js                         public library exports
+src/mtp-session.js                 MTP session, command queue and direct USB I/O
+src/node.js                        Node.js entry that installs the usb shim
+src/mtp.d.ts                       hand-written TypeScript declarations
+src/usb.d.ts                       type shim for the usb package
+src/protocol/binary.js             byte views, MTP strings and integer lists
+src/protocol/codes.js              operation, response, event and property codes
+src/protocol/containers.js         container headers and packets
+src/protocol/datasets.js           device, storage and object information
+src/protocol/properties.js         property values, descriptors and lists
+src/protocol/response-error.js     error for a non-OK MTP response
+src/internal/timeouts.js           timers, upload deadlines and abort errors
+src/transport/usb-interfaces.js    USB configuration and interface selection
+src/transport/interrupt-events.js  pending interrupt reads and event waits
+src/transport/receive-buffer.js    USB input bytes across container boundaries
+src/transfers/data-out.js          outbound data headers and payload chunks
+src/transfers/upload.js            upload metadata, data and handle lookup
+test/mtp.test.js                   unit tests with a fake USB device
+test/usb.test.js                   dependency contract tests for usb
+test/browser.test.js               browser entry and Vite build tests
+test/types/consumer.ts             TypeScript consumer fixture
+e2e/device.test.js                 physical-device WebUSB tests with Puppeteer
+e2e/fixture.html                   test page for the E2E suite
+e2e/server.js                      local HTTP server for the E2E page
+scripts/manual-test.js             hardware smoke test
+scripts/build-demo.js              builds the standalone demo bundle
+scripts/release.sh                 releases a version and publishes it
+_site/index.html                   browser demo page
+_site/script.js                    browser demo source logic
+_site/demo.js                      generated standalone demo bundle
+_site/style.css                    browser demo styles
+_site/img/logo.svg                 generated demo logo
+img/logo.svg                       project logo and favicon source
+docs/                              user and maintainer guides
+Makefile                           developer commands
+tsconfig.json                      JavaScript type-check options
+tsconfig.types.json                TypeScript fixture options
 ```
+
+Add protocol codes and data codecs in `src/protocol/`. Find USB interface
+selection and receive state in `src/transport/`. Find outbound framing and the
+upload workflow in `src/transfers/`. Keep direct USB I/O, session state and
+command sequencing in `src/mtp-session.js`. Export public helpers from
+`src/mtp.js`.
 
 ## Setup
 
@@ -36,10 +55,13 @@ make install
 ```
 
 Node.js 18 or newer is necessary for the library. `usb` 3 installs prebuilt
-binaries. The developer tools need Node.js 22.12 or newer and Yarn 1.22 or
-newer.
+binaries. The developer tools need Node.js 22.12 or newer. The repository pins
+Yarn 4.19.0 and Corepack 0.34.7. The Makefile runs both pinned versions.
+Yarn telemetry is disabled for this repository.
 
-Run `make help` to list every target.
+Run `make help` to list the main developer targets.
+Run `make update` to update `package.json` and `yarn.lock` to the latest
+dependency releases. Run `make check` and `make audit` after an update.
 
 ## Checks
 
@@ -47,29 +69,24 @@ Run `make help` to list every target.
 make check
 ```
 
-`make check` runs 6 checks:
-
-1. `make format-check` checks the formatting with Prettier.
-2. `make lint` checks the code with ESLint.
-3. `make typecheck` checks the JavaScript types with `tsc` and the JSDoc types.
-4. `make typecheck-types` checks the TypeScript consumer fixture and `src/mtp.d.ts`.
-5. `make demo-bundle-check` checks that the standalone demo is current.
-6. `make test` runs the unit tests.
+`make check` checks formatting, lint, JavaScript types, TypeScript declarations,
+the demo bundle and the unit tests.
 
 The unit tests include a Vite browser build. Vite must be installed. The build
 imports `mtp-web` and confirms that the browser entry does not resolve `usb`.
 
-Run `make format` to write the formatting changes. Run `make lint-fix` to fix
-the issues that ESLint can fix. Run `make test` alone during development.
+Run `make fix` to format the files and apply automatic lint fixes.
 
-Run `make audit` to check the dependencies for known vulnerabilities. It needs
-network access.
+Run `make audit` to check the dependencies for moderate or higher
+vulnerabilities. It needs network access. CI runs this check on pushes to
+`master`, pull requests and each Monday.
 
 The unit tests run on `node:test` and need no hardware. A fake device replays
 MTP containers. The tests cover the reader, the writer, the transaction checks
-and the error paths. The tests compare each upload byte with the recorded
-transfers. `test/usb.test.js` checks the `usb` 3 WebUSB contract. Run the
-hardware smoke test after you change the `usb` version.
+and the error paths. They cover stalled `clearHalt()` and `releaseInterface()`
+cleanup calls. The tests compare each upload byte with the recorded transfers.
+`test/usb.test.js` checks the `usb` 3 WebUSB contract. Run the hardware smoke
+test after you change the `usb` version.
 
 ## Physical-device E2E suite
 
@@ -119,24 +136,28 @@ current directory and prints the size.
 ## Standalone demo
 
 ```bash
-make demo-bundle
+make demo
 ```
 
-The command generates `_site/demo.js` from `src/mtp.js` and `_site/script.js`.
-The page loads `demo.js` as a classic script. It has no module imports and no
-server requirement. Open `_site/index.html` directly in a Chromium browser.
+The command uses Vite to bundle `_site/script.js` and the browser library into
+`_site/demo.js`. The page loads `demo.js` as a classic script. It has no module
+imports and no server requirement. Open `_site/index.html` directly in a
+Chromium browser.
 
 Run `make check` to confirm that `_site/demo.js` is current. Run
-`make demo-bundle` after a change to the library or the demo logic. The `_site/`
+`make demo` after a change to the library or the demo logic. The `_site/`
 directory is the demo source and the GitHub Pages output.
 
+CI runs the library and `usb` unit tests on Node.js 18. This checks the minimum
+Node.js version in `package.json`. The full checks run on Node.js 24.
+
 GitHub Pages does not need a server or a build at request time. The workflow
-runs `make pages` before it uploads the static files.
+runs `make demo` before it uploads the static files.
 
 ## GitHub Pages demo
 
 The `Pages` workflow publishes the demo on each push to `master`. The workflow
-runs `make pages` and uploads `_site`. The published URL is
+runs `make demo` and uploads `_site`. The published URL is
 `https://nisrulz.github.io/mtp-web/`.
 
 Set **Settings > Pages > Build and deployment > Source** to **GitHub Actions**

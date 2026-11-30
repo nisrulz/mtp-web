@@ -1,12 +1,21 @@
 # Usage
 
-`mtp-web` reads, uploads, deletes, moves and copies objects (files and folders)
-on MTP devices. It does not provide a standalone rename command.
+`mtp-web` reads, uploads, deletes, moves, copies and renames objects on MTP
+devices. An object is a file or a folder.
 
-The reader loads one complete object into memory as a `Uint8Array`. The writer
-accepts a whole buffer or an `AsyncIterable` of chunks. A whole-buffer upload
-needs that much free memory. A streaming upload needs the declared size and
-sends each chunk as it arrives.
+`getFile()` loads one complete object into memory as a `Uint8Array`.
+`getFileStream()` reads an object in chunks. The writer accepts a whole buffer
+or an `AsyncIterable` of chunks. A whole-buffer upload needs that much free
+memory. A streaming upload needs the declared size and sends each chunk as it
+arrives.
+
+## Android phones
+
+Connect an Android phone to a host that runs `mtp-web`. On the phone, select
+**File Transfer / MTP** to access the files that the phone exposes.
+
+Call `getDeviceInfo()` and check `OperationsSupported` before you use an
+optional command. The device reports this list for its current USB mode.
 
 ## Device trust
 
@@ -18,21 +27,39 @@ before you upload or delete data.
 
 The library limits the resources that a broken or hostile device can consume.
 The defaults are 512 MiB for one inbound container, 30 seconds for one idle
-read, 5 minutes for one command and 100 consecutive event blocks. Pass the
-limits to the constructor:
+read, 30 seconds for one USB OUT write, 30 seconds while an upload waits for its
+next source chunk, 1 hour for one upload, 5 minutes for one read phase and 100
+consecutive event blocks.
+Pass the limits to the constructor:
 
 ```javascript
 const mtp = new Mtp(vendorId, productId, device, {
   maxContainerLength: 1024 * 1024 * 1024,
   readTimeoutMs: 30000,
+  writeTimeoutMs: 30000,
+  uploadSourceTimeoutMs: 30000,
+  uploadDeadlineMs: 3600000,
   transferDeadlineMs: 300000,
   maxEventBlocks: 100,
 });
 ```
 
 Raise `maxContainerLength` for objects larger than 512 MiB. Raise
-`transferDeadlineMs` for slow transfers. Do not raise the limits for an
-untrusted device.
+`writeTimeoutMs` for a phone that pauses while it accepts upload data. Raise
+`uploadSourceTimeoutMs` when your source pauses between chunks. Raise
+`uploadDeadlineMs` for an upload that needs more total time. Raise
+`transferDeadlineMs` when the complete command reply needs more time.
+`readTimeoutMs` limits each USB read. The total deadline also limits a
+pending read. Do not raise the limits for an untrusted device.
+
+`getFileStream()` reads the object size before it requests chunks. It uses
+`GetPartialObject` for sizes that fit in 32 bits. For larger objects, the
+device must support the ObjectSize property and `GetPartialObject64` with the
+low offset word first. The default chunk size is 1 MiB. Set `chunkSize` to
+change it. The chunk and its 12-byte header must fit within `maxContainerLength`.
+Each request sets a maximum chunk size. The library continues from the next
+byte when the device returns a smaller chunk. A reply with no data before the
+declared size fails the download.
 
 ## Browser
 
@@ -81,6 +108,24 @@ button.addEventListener('click', async () => {
 
   await mtp.close();
 });
+```
+
+For a large object, write each returned chunk to a file instead of keeping the
+complete object in memory:
+
+```javascript
+const fileHandle = await showSaveFilePicker();
+const writable = await fileHandle.createWritable();
+
+try {
+  for await (const chunk of mtp.getFileStream(objectHandle)) {
+    await writable.write(chunk);
+  }
+  await writable.close();
+} catch (error) {
+  await writable.abort(error);
+  throw error;
+}
 ```
 
 If the page already has a `USBDevice` from `navigator.usb.getDevices()` or
@@ -137,7 +182,8 @@ if (info.readOnly) {
 }
 ```
 
-Upload a file to the storage root. The root handle is `0xFFFFFFFF`.
+Upload a file to the storage root. The root handle is `0xFFFFFFFF`. The
+maximum file size for one upload is 4294967283 bytes (`0xfffffff3`).
 
 ```javascript
 const data = new Uint8Array(await file.arrayBuffer());
@@ -226,6 +272,36 @@ const { value: battery } = await mtp.getDeviceProperty(0x5001);
 `getObjectPropDesc()` and `getDevicePropDesc()` return the full descriptor.
 `setObjectPropertyList()` writes several values in one command.
 
+## Folders and names
+
+Call `listFolder({ storageId })` to list the direct children of the storage
+root. Pass `parentObjectHandle` to list the children of a subfolder. Each
+entry includes the handle, filename, format and size.
+
+```javascript
+const entries = await mtp.listFolder({ storageId, parentObjectHandle });
+for (const { handle, filename, format, size } of entries) {
+  console.log(handle, filename, format, size);
+}
+```
+
+Call `createFolder()` to create an empty folder. Omit `parentObjectHandle` to
+create it at the storage root. Pass a folder handle to create a subfolder.
+Use the returned handle as the parent for an upload.
+
+```javascript
+const folderHandle = await mtp.createFolder({
+  storageId,
+  name: 'Media',
+});
+
+await mtp.renameObject(folderHandle, 'Shared Media');
+```
+
+Pass a single name to `createFolder()` or `renameObject()`. The device must
+allow writes to the target storage. The device must support the writable
+`ObjectFileName` property (`0xDC07`) to rename a file or folder.
+
 ## Move, copy and references
 
 ```javascript
@@ -276,14 +352,17 @@ if (!mtp.isTransportHealthy()) {
 }
 ```
 
-`transportHealthy` starts as `true`. A USB timeout or error, an unexpected USB
-status, a malformed container, or a transaction ID mismatch sets it to `false`.
-After that, every command rejects with the transport-out-of-sync error.
+`transportHealthy` starts as `true`. A failed bulk transfer can set it to
+`false`. After that, every command rejects with the transport-out-of-sync
+error.
 
 Call `recover()` to reopen the USB transport and start a new session. Create a
 new `Mtp` instance when the device was disconnected. If a bulk transfer stalls
 and the phone no longer accepts data, call `resetUsbDevice()`, unplug the cable
 and reconnect the phone.
+
+After recovery, start a new folder listing or download. Get the object or
+folder handle from the new session before you use it.
 
 ## Events
 
@@ -292,9 +371,17 @@ const event = await mtp.readEvent();
 console.log(event.code, event.parameters);
 ```
 
-The device sends events at any time. `readEvent()` returns one event container.
-A timeout marks the transport unhealthy because WebUSB cannot cancel a pending
-read. Call `recover()` after a timeout.
+Call `readEvent()` when the phone can send an event. Android phones can report
+events such as `ObjectAdded` or `ObjectRemoved`. Check `EventsSupported` in
+`getDeviceInfo()` for the codes that the device reports.
+
+On an interface with an interrupt IN endpoint, file commands can run during
+the event wait. Make 1 `readEvent()` call at a time. After an interrupt timeout,
+call `readEvent()` again to get the result of the pending USB read. The bulk
+transport stays healthy.
+
+On an interface with only bulk endpoints, an event read uses the command queue.
+Call `recover()` after a bulk event timeout.
 
 ## Logging
 
@@ -317,6 +404,7 @@ console.log(mtp.getLogLevel());
 ```
 
 A custom logger can omit a level. The library then stays silent at that level.
+If a log function throws or rejects, the USB operation continues.
 Use `debug` to see USB writes, MTP commands and responses.
 
 ## TypeScript

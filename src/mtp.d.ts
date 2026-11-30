@@ -11,6 +11,7 @@ export interface UsbAlternateInterface {
   interfaceClass: number;
   interfaceSubclass: number;
   interfaceProtocol: number;
+  interfaceName?: string | null;
   endpoints?: UsbEndpoint[];
 }
 
@@ -90,6 +91,12 @@ export interface MtpOptions {
   maxContainerLength?: number;
   /** Idle read timeout in milliseconds. */
   readTimeoutMs?: number;
+  /** USB OUT write timeout in milliseconds. Defaults to 30000. */
+  writeTimeoutMs?: number;
+  /** Upload source idle timeout in milliseconds. Defaults to 30000. */
+  uploadSourceTimeoutMs?: number;
+  /** Total upload deadline in milliseconds. Defaults to 3600000. */
+  uploadDeadlineMs?: number;
   /** Total deadline for one command in milliseconds. */
   transferDeadlineMs?: number;
   /** Maximum consecutive event blocks before a command fails. */
@@ -264,6 +271,22 @@ export interface MtpLogger {
 
 export type UploadData = Uint8Array | ArrayBuffer | AsyncIterable<Uint8Array>;
 
+/** Options for creating an empty folder. */
+export interface CreateFolderOptions {
+  storageId: number;
+  /** Folder handle. Defaults to `0xFFFFFFFF` for the storage root. */
+  parentObjectHandle?: number;
+  name: string;
+}
+
+/** Options for listing the direct children of a folder. */
+export interface ListFolderOptions {
+  /** Storage ID. Use `0xFFFFFFFF` for all storages. */
+  storageId: number;
+  /** Nonzero folder handle. Defaults to `0xFFFFFFFF` for the storage root. */
+  parentObjectHandle?: number;
+}
+
 export interface UploadOptions {
   storageId: number;
   /** Folder handle, `0xFFFFFFFF` for the storage root. */
@@ -274,11 +297,16 @@ export interface UploadOptions {
   size?: number;
   /** Called after each chunk with the total number of bytes sent. */
   onProgress?: (sent: number) => void;
-  /** Stops before the data phase starts. */
+  /** Stops the upload before or while it waits for the next source chunk. */
   signal?: AbortSignal;
   format?: number;
   dateCreated?: string;
   dateModified?: string;
+}
+
+export interface GetFileStreamOptions {
+  /** Bytes per partial read. Defaults to 1048576. */
+  chunkSize?: number;
 }
 
 export interface GetObjectPropertyListOptions {
@@ -524,6 +552,9 @@ export default class Mtp extends EventTarget {
   partialState: PartialState;
   maxContainerLength: number;
   readTimeoutMs: number;
+  writeTimeoutMs: number;
+  uploadSourceTimeoutMs: number;
+  uploadDeadlineMs: number;
   transferDeadlineMs: number;
   maxEventBlocks: number;
   logLevel: MtpLogLevel;
@@ -575,6 +606,8 @@ export default class Mtp extends EventTarget {
     format?: number,
     parent?: number,
   ): Promise<number[]>;
+  /** Lists the direct children in the order given by the device. */
+  listFolder(options: ListFolderOptions): Promise<ObjectInfo[]>;
   getStorageIDs(): Promise<number[]>;
   getStorageInfo(storageId: number): Promise<StorageInfo>;
   getNumObjects(
@@ -594,9 +627,15 @@ export default class Mtp extends EventTarget {
     size?: number | bigint,
   ): Promise<Container>;
   uploadFile(options: UploadOptions): Promise<number>;
+  createFolder(options: CreateFolderOptions): Promise<number>;
+  renameObject(objectHandle: number, name: string): Promise<Container>;
   deleteObject(objectHandle: number): Promise<Container>;
   getFileName(objectHandle: number): Promise<string>;
   getFile(objectHandle: number, fileName?: string): Promise<Uint8Array>;
+  getFileStream(
+    objectHandle: number,
+    options?: GetFileStreamOptions,
+  ): AsyncGenerator<Uint8Array>;
   getPartial(
     objectHandle: number,
     offset: number,

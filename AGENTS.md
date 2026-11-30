@@ -6,17 +6,22 @@ change small. Use test-driven development.
 ## Project
 
 `mtp-web` speaks MTP over WebUSB in Chromium browsers and over `usb` 3 in
-Node.js 18+ and Electron. It reads, uploads and deletes objects. It has no build
-step, no bundler and no TypeScript. The runtime dependency is `usb` 3. The
-development dependencies are ESLint, Prettier, TypeScript, Puppeteer and the
-Node.js type definitions. Ask before you add a runtime dependency. Do not add
-analytics, telemetry or tracking code.
+Node.js 18+ and Electron. It reads, uploads and deletes objects. The package
+ships native ESM JavaScript. The standalone demo uses Vite. The runtime
+dependency is `usb` 3. The development tools include ESLint, Prettier,
+TypeScript, Puppeteer and the Node.js type definitions. Ask before you add a
+runtime dependency. Do not add analytics, telemetry or tracking code.
 
 ## Code map
 
 | Path                          | Owns                                                                                        |
 | ----------------------------- | ------------------------------------------------------------------------------------------- |
-| `src/mtp.js`                  | The full library: containers, MTP strings, ObjectInfo, property lists, `Mtp`, every command |
+| `src/mtp.js`                  | Public exports for the browser and Node.js entries                                          |
+| `src/mtp-session.js`          | MTP session, command queue and direct USB I/O                                               |
+| `src/protocol/`               | Protocol codes, container framing, strings, lists, information datasets and property codecs |
+| `src/transport/`              | USB interface selection, receive buffer and interrupt event reads                           |
+| `src/transfers/`              | Outbound data containers, chunking and the upload workflow                                  |
+| `src/internal/timeouts.js`    | Timers, upload deadlines and abort errors                                                   |
 | `test/mtp.test.js`            | Unit tests. `FakeDevice` replays containers and records writes                              |
 | `test/usb.test.js`            | Dependency contract tests for the `usb` package                                             |
 | `e2e/device.test.js`          | Physical-device WebUSB suite. Puppeteer drives the browser and the real device              |
@@ -43,15 +48,21 @@ analytics, telemetry or tracking code.
 | `package.json`                | Name, version, `files`, `main`, `engines` and the test script                               |
 | `img/logo.svg`                | Project logo and favicon source                                                             |
 
-Inside `src/mtp.js`:
+Inside `src/mtp-session.js`:
 
 - `_execute()`: queues one command. `_executeDirect()` runs the command, data and
   response phases and checks the transaction ID.
-- `buildContainerPacket()`, `_writeDataContainer()` and `_writeChunks()`:
-  outbound containers and 64 KiB chunking.
-- `read()`, `readData()` and `_readResponse()`: inbound buffers and phases.
-- `encode*` and `decode*`: pure datasets and property lists.
-- `normalizeBytes()`: `ArrayBuffer` and typed-array conversion.
+- `write()`: sends bytes to USB. `src/transfers/data-out.js` frames and chunks
+  outbound data before it calls `write()`.
+- `read()` assembles inbound containers. `readData()` and `_readResponse()`
+  share `_readNonEventContainer()` to enforce the event limit.
+
+Inside `src/protocol/`:
+
+- `containers.js`: `buildContainerPacket()` and `parseContainerPacket()`.
+- `binary.js`: `normalizeBytes()`, integer validation, MTP strings and lists.
+- `codes.js`: operation, response, event and property codes.
+- `datasets.js` and `properties.js`: pure encoders and decoders.
 
 ## Workflow
 
@@ -78,7 +89,7 @@ Inside `src/mtp.js`:
    transaction ID, count larger than the payload.
 
 5. **Test first.** Use red, green, refactor. Write the failing test, run
-   `make test`, implement until the test passes, then refactor. For writes, check
+   `make _test`, implement until the test passes, then refactor. For writes, check
    the bytes on the wire. Hardware checks are manual (`make manual-test` and
    `make e2e`). Still cover the logic at the fake-device seam.
 
@@ -115,17 +126,15 @@ Write all documentation in ASD-STE100 Simplified Technical English.
 
 ```bash
 make install
-make test                  # unit tests, no hardware
-make check                 # formatting, lint, types and unit tests
+make update                # update all dependencies
+make check                 # formatting, lint, types, demo bundle and tests
 make audit                 # dependency vulnerability check
-make format                # write the formatting changes
-make lint                  # check the code with ESLint
-make typecheck             # check the JSDoc types with tsc
+make fix                   # format files and apply automatic lint fixes
+make demo                  # build the browser demo
 make e2e                   # physical-device WebUSB suite
 make manual-test           # hardware smoke test
-make demo-bundle           # build the standalone browser bundle in _site
-make pages                 # prepare the GitHub Pages demo in _site
-make pack                  # inspect the tarball
+make release-dry-run VERSION=0.5.0
+make release VERSION=0.5.0
 ```
 
 Use the Makefile for every repository command. Do not add parallel npm scripts.
