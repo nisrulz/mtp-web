@@ -146,6 +146,17 @@ const RESPONSE_BLOCK = 3;
 const EVENT_BLOCK = 4;
 const CONTAINER_HEADER_BYTES = 12;
 
+const MAX_EVENT_CONTAINER_BYTES = CONTAINER_HEADER_BYTES + 3 * 4;
+const EVENT_CONNECTION_CHANGED =
+  'The MTP device connection changed while waiting for an event.';
+
+/** @typedef {PromiseSettledResult<ReturnType<typeof parseContainerPacket>>} InterruptReadResult */
+/**
+ * @typedef {object} PendingInterruptRead
+ * @property {InterruptReadResult|null} result
+ * @property {((result: InterruptReadResult) => void)|null} notify
+ */
+
 // Give up instead of hanging forever if the device stops answering.
 const DEFAULT_READ_TIMEOUT_MS = 30000;
 const DEFAULT_WRITE_TIMEOUT_MS = 30000;
@@ -570,6 +581,23 @@ function parseContainerPacket(bytes, length) {
     ),
     parameters,
   };
+}
+
+function parseInterruptEvent(data, maxContainerLength) {
+  if (
+    !(data instanceof DataView) ||
+    data.byteLength < CONTAINER_HEADER_BYTES ||
+    data.byteLength > Math.min(MAX_EVENT_CONTAINER_BYTES, maxContainerLength) ||
+    (data.byteLength - CONTAINER_HEADER_BYTES) % 4 !== 0 ||
+    data.getUint32(0, true) !== data.byteLength ||
+    data.getUint16(4, true) !== EVENT_BLOCK
+  ) {
+    throw new Error(
+      'Invalid MTP event container on the USB interrupt endpoint.',
+    );
+  }
+
+  return parseContainerPacket(data);
 }
 
 /**
@@ -1726,6 +1754,9 @@ class Mtp extends EventTarget {
     this.transactionID = 0;
     this.device = device ?? null;
     this.usbconfig = null;
+    this._interruptInEndpointNumber = null;
+    /** @type {PendingInterruptRead|null} */
+    this._pendingInterruptRead = null;
     this.sessionOpen = false;
     this.lastError = null;
 
@@ -1795,6 +1826,8 @@ class Mtp extends EventTarget {
   }
 
   async _openDevice() {
+    this._discardInterruptRead();
+    this._interruptInEndpointNumber = null;
     this.usbconfig = null;
 
     // Chromium can report a device as opened while its interface is still
@@ -1941,6 +1974,7 @@ class Mtp extends EventTarget {
     this.sessionOpen = false;
     this.transportHealthy = false;
     this._clearReceiveBuffer();
+    this._discardInterruptRead();
     this._log('info', 'USB device reset complete');
   }
 
@@ -2030,6 +2064,10 @@ class Mtp extends EventTarget {
         }
 
         const { inEndpoint, outEndpoint } = endpoints;
+        const interruptIn = alternate.endpoints?.find(
+          endpoint =>
+            endpoint.direction === 'in' && endpoint.type === 'interrupt',
+        );
         const candidate = {
           interfaceNumber: iface.interfaceNumber,
           alternateSetting: alternate.alternateSetting ?? 0,
@@ -2037,6 +2075,7 @@ class Mtp extends EventTarget {
           inEPnum: inEndpoint.endpointNumber,
           outPacketSize: outEndpoint.packetSize || 512,
           inPacketSize: inEndpoint.packetSize || 512,
+          interruptInEndpointNumber: interruptIn?.endpointNumber,
         };
 
         const interfaceType = mtpInterfaceType(alternate);
@@ -2099,7 +2138,9 @@ class Mtp extends EventTarget {
           );
         }
 
-        this.usbconfig = candidate;
+        const { interruptInEndpointNumber, ...usbconfig } = candidate;
+        this.usbconfig = usbconfig;
+        this._interruptInEndpointNumber = interruptInEndpointNumber ?? null;
         return null;
       } catch (error) {
         lastError = error;
@@ -2414,9 +2455,8 @@ class Mtp extends EventTarget {
   }
 
   /**
-   * Read one MTP event container. The device sends events at any time. A
-   * timeout desynchronizes the transport because WebUSB cannot cancel a pending
-   * transfer, so use this only when the device is expected to send an event.
+   * Read one MTP event container. Use the interrupt endpoint when available.
+   * A timeout desynchronizes the transport only when reading events on bulk IN.
    * @param {number} [timeoutMs]
    */
   async readEvent(timeoutMs = this.transferDeadlineMs) {
@@ -2426,6 +2466,10 @@ class Mtp extends EventTarget {
       'timeoutMs',
     );
 
+    if (this._interruptInEndpointNumber != null) {
+      return this._readInterruptEvent(this._interruptInEndpointNumber, timeout);
+    }
+
     return this._enqueue(async () => {
       const container = await this.read(Date.now() + timeout);
       if (container.typeValue !== EVENT_BLOCK) {
@@ -2433,6 +2477,84 @@ class Mtp extends EventTarget {
         throw new Error(`Expected an MTP event, received ${container.type}.`);
       }
       return container;
+    });
+  }
+
+  async _readInterruptEvent(endpointNumber, timeoutMs) {
+    if (this._closing) {
+      throw new Error('The MTP device is closing.');
+    }
+    if (!this.transportHealthy || this._recovering) {
+      throw new Error(TRANSPORT_OUT_OF_SYNC);
+    }
+
+    const pending =
+      this._pendingInterruptRead ?? this._startInterruptRead(endpointNumber);
+    if (pending.notify) {
+      throw new Error('This connection is already waiting for an MTP event.');
+    }
+
+    try {
+      const result =
+        pending.result ??
+        (await withTimeout(
+          new Promise(resolve => {
+            pending.notify = resolve;
+          }),
+          timeoutMs,
+          'Timed out waiting for an MTP event.',
+        ));
+
+      if (this._pendingInterruptRead !== pending) {
+        throw new Error(EVENT_CONNECTION_CHANGED);
+      }
+      this._pendingInterruptRead = null;
+      if (result.status === 'rejected') {
+        throw result.reason;
+      }
+      return result.value;
+    } finally {
+      // The USB read stays pending after a timeout. Release only this waiter.
+      pending.notify = null;
+    }
+  }
+
+  _startInterruptRead(endpointNumber) {
+    /** @type {PendingInterruptRead} */
+    const pending = { result: null, notify: null };
+    this._pendingInterruptRead = pending;
+    const complete = result => {
+      if (this._pendingInterruptRead === pending) {
+        pending.result = result;
+        pending.notify?.(result);
+      }
+    };
+
+    const transfer = async () => {
+      const result = await this.device.transferIn(
+        endpointNumber,
+        MAX_EVENT_CONTAINER_BYTES,
+      );
+      if (result?.status && result.status !== 'ok') {
+        throw new Error(
+          `USB event transfer failed with status "${result.status}".`,
+        );
+      }
+      return parseInterruptEvent(result?.data, this.maxContainerLength);
+    };
+    transfer().then(
+      value => complete({ status: 'fulfilled', value }),
+      reason => complete({ status: 'rejected', reason }),
+    );
+    return pending;
+  }
+
+  _discardInterruptRead() {
+    const pending = this._pendingInterruptRead;
+    this._pendingInterruptRead = null;
+    pending?.notify?.({
+      status: 'rejected',
+      reason: new Error(EVENT_CONNECTION_CHANGED),
     });
   }
 
@@ -3378,6 +3500,7 @@ class Mtp extends EventTarget {
     const response = await this._executeForResponse(CODE.RESET_DEVICE);
     this.sessionOpen = false;
     this.transportHealthy = false;
+    this._discardInterruptRead();
     return response;
   }
 
@@ -3437,6 +3560,7 @@ class Mtp extends EventTarget {
     const response = await this._executeForResponse(CODE.POWER_DOWN);
     this.sessionOpen = false;
     this.transportHealthy = false;
+    this._discardInterruptRead();
     return response;
   }
 
@@ -4121,6 +4245,7 @@ class Mtp extends EventTarget {
 
   async _finishClose() {
     this._closing = true;
+    this._discardInterruptRead();
     await this.ready.catch(() => {});
     await this._operationQueue;
     await this._recoveryPromise?.catch(() => {});
@@ -4152,6 +4277,7 @@ class Mtp extends EventTarget {
     } finally {
       this.device = null;
       this.usbconfig = null;
+      this._interruptInEndpointNumber = null;
       this.sessionOpen = false;
       this._clearReceiveBuffer();
       this.state = 'closed';

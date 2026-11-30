@@ -347,9 +347,9 @@ if (!mtp.isTransportHealthy()) {
 }
 ```
 
-`transportHealthy` starts as `true`. A USB timeout or error, an unexpected USB
-status, a malformed container, or a transaction ID mismatch sets it to `false`.
-After that, every command rejects with the transport-out-of-sync error.
+`transportHealthy` starts as `true`. A failed bulk transfer can set it to
+`false`. After that, every command rejects with the transport-out-of-sync
+error.
 
 Call `recover()` to reopen the USB transport and start a new session. Create a
 new `Mtp` instance when the device was disconnected. If a bulk transfer stalls
@@ -363,9 +363,17 @@ const event = await mtp.readEvent();
 console.log(event.code, event.parameters);
 ```
 
-The device sends events at any time. `readEvent()` returns one event container.
-A timeout marks the transport unhealthy because WebUSB cannot cancel a pending
-read. Call `recover()` after a timeout.
+Call `readEvent()` when the phone can send an event. Android phones can report
+events such as `ObjectAdded` or `ObjectRemoved`. Check `EventsSupported` in
+`getDeviceInfo()` for the codes that the device reports.
+
+On an interface with an interrupt IN endpoint, file commands can run during
+the event wait. Make 1 `readEvent()` call at a time. After an interrupt timeout,
+call `readEvent()` again to get the result of the pending USB read. The bulk
+transport stays healthy.
+
+On an interface with only bulk endpoints, an event read uses the command queue.
+Call `recover()` after a bulk event timeout.
 
 ## Logging
 

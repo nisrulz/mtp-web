@@ -183,10 +183,12 @@ properties and references but can omit device properties, capture and
 
 ## `readEvent()` times out
 
-The device did not send an event before the timeout. WebUSB cannot cancel the
-pending read, so the transport is now out of sync. Call `recover()` before the
-next command. Use `readEvent()` only when the device is expected to send an
-event.
+If the error is `Timed out waiting for an MTP event.`, the interrupt read is
+still pending. You can run file commands and call `readEvent()` again.
+
+If the library reads events on bulk IN, a timeout marks the transport
+unhealthy. Call `recover()` before the next command. Use `readEvent()` only
+when the device is expected to send an event.
 
 ## `Timed out waiting for the MTP device to accept data`
 

@@ -325,10 +325,10 @@ The parameters must fit in an unsigned 32-bit value.
 
 ### `isTransportHealthy()`
 
-Returns `boolean`: the value of `transportHealthy`. A USB timeout or error, an
-unexpected USB status, a malformed container, or a transaction ID mismatch sets
-the value to false. After that, every command rejects with the
-transport-out-of-sync error.
+Returns the boolean value of `transportHealthy`. A timeout, USB error,
+unexpected status, malformed container or transaction ID mismatch during a
+bulk transfer can set the value to false. After that, every command rejects
+with the transport-out-of-sync error.
 
 ### `setLogLevel(level)`
 
@@ -355,10 +355,18 @@ unhealthy. Unplug and reconnect the phone before the next attempt.
 
 ### `readEvent(timeoutMs?)`
 
-Returns `Promise<Container>`: one MTP event container. `timeoutMs` defaults to
-`transferDeadlineMs`. Use this method only when the device is expected to send
-an event. WebUSB cannot cancel a pending read, so a timeout marks the transport
-unhealthy. Use `recover()` after a timeout.
+Returns `Promise<Container>` with one MTP event. `timeoutMs` defaults to
+`transferDeadlineMs`.
+
+If the selected interface has an interrupt IN endpoint, the method waits on
+that endpoint while bulk commands can run. Only 1 caller can wait at a time.
+An interrupt timeout ends the caller's wait. The next call uses the same USB
+read or returns its event if the read has completed. A close, reset or recovery
+discards the old event read.
+
+If the interface has no interrupt IN endpoint, the method reads on bulk IN.
+A timeout on that endpoint marks the transport unhealthy. Call `recover()`
+before you send another command.
 
 ### `deleteObject(objectHandle)`
 

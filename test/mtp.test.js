@@ -177,6 +177,40 @@ class RecoveryFakeDevice extends FakeDevice {
   }
 }
 
+class InterruptEventFakeDevice extends RecoveryFakeDevice {
+  constructor(bytes, recoveryBytes) {
+    super(bytes, recoveryBytes);
+    this.completeEventReads = [];
+  }
+
+  async open() {
+    await super.open();
+    const [mtpInterface] = this.configuration.interfaces;
+    mtpInterface.alternate.endpoints.push({
+      endpointNumber: 3,
+      direction: 'in',
+      type: 'interrupt',
+      packetSize: 28,
+    });
+  }
+
+  async transferIn(endpointNumber, length) {
+    if (endpointNumber !== 3) {
+      // Keep the next response out of the buffer until its command runs.
+      return super.transferIn(endpointNumber, Math.min(length, 12));
+    }
+
+    return new Promise(resolve => {
+      this.completeEventReads.push(bytes => {
+        resolve({
+          status: 'ok',
+          data: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+        });
+      });
+    });
+  }
+}
+
 class RecoverFailureDevice extends FakeDevice {
   constructor(bytes) {
     super(bytes);
@@ -3241,7 +3275,7 @@ test('readEvent rejects a non-event container and poisons the transport', async 
   assert.equal(mtp.isTransportHealthy(), false);
 });
 
-test('readEvent reports a timeout and poisons the transport', async () => {
+test('readEvent on bulk IN reports a timeout and poisons the transport', async () => {
   const { mtp } = await openMtp(concatBytes([response(OK, 0)]));
 
   await assert.rejects(
@@ -3249,6 +3283,183 @@ test('readEvent reports a timeout and poisons the transport', async () => {
     /MTP transfer deadline exceeded/,
   );
   assert.equal(mtp.isTransportHealthy(), false);
+});
+
+test('readEvent uses interrupt IN while a bulk command runs', async t => {
+  const device = new InterruptEventFakeDevice(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1004, 1, countU32Fixture([0x00010001])),
+      response(OK, 1),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const reading = mtp.readEvent(25);
+  const eventOutcome = reading.catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.completeEventReads.length, 1);
+
+  const storages = await Promise.race([
+    mtp.getStorageIDs(),
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.deepEqual(storages, [0x00010001]);
+
+  device.completeEventReads[0](eventPacket(1, EVENT_CODE.OBJECT_ADDED));
+  const event = await eventOutcome;
+  assert.equal(event.codeValue, EVENT_CODE.OBJECT_ADDED);
+  assert.equal(event.transactionID, 1);
+  assert.equal(mtp.isTransportHealthy(), true);
+});
+
+test('readEvent reuses the pending interrupt transfer after a timeout', async t => {
+  const device = new InterruptEventFakeDevice(response(OK, 0));
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const firstOutcome = mtp.readEvent(25).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.completeEventReads.length, 1);
+  await assert.rejects(
+    () => mtp.readEvent(25),
+    /already waiting for an MTP event/,
+  );
+
+  t.mock.timers.tick(25);
+  const error = await Promise.race([
+    firstOutcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.equal(error?.message, 'Timed out waiting for an MTP event.');
+  assert.equal(mtp.isTransportHealthy(), true);
+
+  const secondOutcome = mtp.readEvent(25).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.completeEventReads.length, 1);
+  device.completeEventReads[0](
+    eventPacket(0xffffffff, EVENT_CODE.OBJECT_REMOVED),
+  );
+  assert.equal((await secondOutcome).codeValue, EVENT_CODE.OBJECT_REMOVED);
+});
+
+test('readEvent delivers one interrupt event that arrived between waits', async t => {
+  const device = new InterruptEventFakeDevice(response(OK, 0));
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const timeout = assert.rejects(
+    mtp.readEvent(25),
+    /Timed out waiting for an MTP event/,
+  );
+  t.mock.timers.tick(25);
+  await timeout;
+  device.completeEventReads[0](eventPacket(0, EVENT_CODE.OBJECT_ADDED));
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal((await mtp.readEvent(25)).codeValue, EVENT_CODE.OBJECT_ADDED);
+  assert.equal(device.completeEventReads.length, 1);
+
+  const reading = mtp.readEvent(25);
+  assert.equal(device.completeEventReads.length, 2);
+  device.completeEventReads[1](eventPacket(0, EVENT_CODE.OBJECT_REMOVED));
+  assert.equal((await reading).codeValue, EVENT_CODE.OBJECT_REMOVED);
+});
+
+test('readEvent rejects invalid interrupt frames and keeps bulk healthy', async t => {
+  const device = new InterruptEventFakeDevice(response(OK, 0));
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const frames = [
+    new Uint8Array(8),
+    headerPacket(24),
+    response(OK, 0),
+    new Uint8Array(
+      buildContainerPacket(0, {
+        type: EVENT_BLOCK,
+        code: EVENT_CODE.OBJECT_ADDED,
+        payload: [1, 2, 3, 4],
+      }),
+    ),
+  ];
+  for (const [readIndex, bytes] of frames.entries()) {
+    const outcome = mtp.readEvent(25).catch(error => error);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(device.completeEventReads.length, readIndex + 1);
+    device.completeEventReads[readIndex](bytes);
+    const error = await outcome;
+    assert.match(error.message, /Invalid MTP event container/);
+    assert.equal(mtp.isTransportHealthy(), true);
+  }
+});
+
+test('readEvent discards an old interrupt transfer when the device recovers', async t => {
+  const device = new InterruptEventFakeDevice(response(OK, 0), response(OK, 0));
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const oldOutcome = mtp.readEvent(25).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.completeEventReads.length, 1);
+
+  device.useRecovery = true;
+  const recovered = await Promise.race([
+    mtp.recover(),
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.equal(recovered, mtp);
+  const oldError = await Promise.race([
+    oldOutcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.match(oldError?.message ?? '', /MTP device connection changed/);
+
+  const newOutcome = mtp.readEvent(25).catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.completeEventReads.length, 2);
+
+  device.completeEventReads[0](eventPacket(0, EVENT_CODE.OBJECT_ADDED));
+  const earlyOutcome = await Promise.race([
+    newOutcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+  assert.equal(earlyOutcome, null);
+
+  device.completeEventReads[1](eventPacket(0, EVENT_CODE.OBJECT_REMOVED));
+  assert.equal((await newOutcome).codeValue, EVENT_CODE.OBJECT_REMOVED);
+});
+
+test('close releases a pending interrupt event waiter', async t => {
+  const device = new InterruptEventFakeDevice(
+    concatBytes([response(OK, 0), response(OK, 1)]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const waiting = assert.rejects(
+    mtp.readEvent(25),
+    /MTP device connection changed/,
+  );
+  await mtp.close();
+  await waiting;
+
+  assert.equal(device.opened, false);
+  device.completeEventReads[0](eventPacket(0, EVENT_CODE.OBJECT_ADDED));
+  await assert.rejects(() => mtp.readEvent(25), /device is closing/);
 });
 
 test('recover reopens the transport and starts a new session', async () => {
