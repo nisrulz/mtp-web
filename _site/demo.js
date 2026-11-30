@@ -1184,6 +1184,119 @@
 			elements
 		};
 	}
+	// src/transfers/data-out.js
+	/**
+	* @typedef {object} DataOutput
+	* @property {number} writeChunkSize
+	* @property {number} uploadSourceTimeoutMs
+	* @property {(buffer: ArrayBuffer|Uint8Array, uploadDeadline?: number) => Promise<unknown>} write
+	* @property {(length: number, uploadDeadline?: number) => Promise<void>} _endDataPhase
+	*/
+	/**
+	* @typedef {object} UploadStreamOptions
+	* @property {number} [uploadDeadline]
+	* @property {AbortSignal} [signal]
+	* @property {(sent: number) => void} [onProgress]
+	*/
+	function dataContainerHeader(code, transactionID, payloadLength) {
+		const header = /* @__PURE__ */ new Uint8Array(12);
+		writeContainerHeader(new DataView(header.buffer), 12 + payloadLength, 2, code, transactionID);
+		return header;
+	}
+	/**
+	* Write one data container from a byte buffer.
+	* @param {DataOutput} output
+	* @param {{code: number, transactionID: number}} container
+	* @param {Uint8Array} bytes
+	* @param {UploadStreamOptions} [options]
+	*/
+	async function writeDataContainer(output, { code, transactionID }, bytes, { signal, onProgress, uploadDeadline } = {}) {
+		const header = dataContainerHeader(code, transactionID, bytes.byteLength);
+		let bytesSent = 0;
+		if (bytes.byteLength === 0) await output.write(header, uploadDeadline);
+		else {
+			if (signal?.aborted) throw createAbortError();
+			bytesSent = await writeDataPayload(output, bytes, {
+				header,
+				signal,
+				onProgress,
+				uploadDeadline
+			});
+		}
+		await output._endDataPhase(12 + bytes.byteLength, uploadDeadline);
+		return bytesSent;
+	}
+	/**
+	* @param {DataOutput} output
+	* @param {{code: number, transactionID: number}} container
+	* @param {{iterator: AsyncIterator<Uint8Array>, size: number}} source
+	* @param {UploadStreamOptions} [options]
+	*/
+	async function writeDataContainerIterable(output, { code, transactionID }, { iterator, size }, { signal, onProgress, uploadDeadline } = {}) {
+		let pendingHeader = dataContainerHeader(code, transactionID, size);
+		let bytesSent = 0;
+		for (;;) {
+			if (signal?.aborted) throw createAbortError();
+			const { value, done } = await waitForUploadChunk(iterator, signal, output.uploadSourceTimeoutMs, uploadDeadline);
+			if (done) break;
+			const chunk = normalizeBytes(value);
+			if (chunk.byteLength === 0) continue;
+			if (bytesSent + chunk.byteLength > size) throw new RangeError(`Upload data exceeds the declared size of ${size} bytes.`);
+			bytesSent = await writeDataPayload(output, chunk, {
+				header: pendingHeader,
+				bytesSent,
+				signal,
+				onProgress,
+				uploadDeadline
+			});
+			pendingHeader = void 0;
+		}
+		if (pendingHeader) {
+			if (signal?.aborted) throw createAbortError();
+			await output.write(pendingHeader, uploadDeadline);
+		}
+		if (bytesSent === size) await output._endDataPhase(12 + size, uploadDeadline);
+		return bytesSent;
+	}
+	/**
+	* @param {DataOutput} output
+	* @param {Uint8Array} payload
+	* @param {UploadStreamOptions & {header?: Uint8Array, bytesSent?: number}} options
+	*/
+	async function writeDataPayload(output, payload, { header, bytesSent = 0, signal, onProgress, uploadDeadline }) {
+		let offset = 0;
+		if (header) {
+			const firstPayloadLength = Math.min(payload.byteLength, output.writeChunkSize - 12);
+			const firstPacket = new Uint8Array(12 + firstPayloadLength);
+			firstPacket.set(header);
+			firstPacket.set(payload.subarray(0, firstPayloadLength), 12);
+			await output.write(firstPacket, uploadDeadline);
+			offset = firstPayloadLength;
+			onProgress?.(bytesSent + offset);
+		}
+		while (offset < payload.byteLength) {
+			if (signal?.aborted) throw createAbortError();
+			const chunkEnd = Math.min(offset + output.writeChunkSize, payload.byteLength);
+			await output.write(payload.subarray(offset, chunkEnd), uploadDeadline);
+			offset = chunkEnd;
+			onProgress?.(bytesSent + offset);
+		}
+		return bytesSent + offset;
+	}
+	function waitForUploadChunk(iterator, signal, timeoutMs, uploadDeadline) {
+		let onAbort;
+		return withUploadDeadline(() => {
+			if (!signal) return iterator.next();
+			const aborted = new Promise((_, reject) => {
+				onAbort = () => reject(createAbortError());
+				signal.addEventListener("abort", onAbort, { once: true });
+				if (signal.aborted) onAbort();
+			});
+			return Promise.race([aborted, Promise.resolve().then(() => iterator.next())]);
+		}, timeoutMs, "Timed out waiting for data from the upload source.", uploadDeadline).finally(() => {
+			if (onAbort) signal.removeEventListener("abort", onAbort);
+		});
+	}
 	// src/transport/interrupt-events.js
 	var EVENT_CONNECTION_CHANGED = "The MTP device connection changed while waiting for an event.";
 	/** @typedef {PromiseSettledResult<ReturnType<typeof parseInterruptEvent>>} InterruptReadResult */
@@ -1414,20 +1527,6 @@
 		const usb = navigatorLike.usb;
 		return Boolean(usb && typeof usb.requestDevice === "function" && typeof usb.getDevices === "function");
 	}
-	function waitForUploadChunk(iterator, signal, timeoutMs, uploadDeadline) {
-		let onAbort;
-		return withUploadDeadline(() => {
-			if (!signal) return iterator.next();
-			const aborted = new Promise((_, reject) => {
-				onAbort = () => reject(createAbortError());
-				signal.addEventListener("abort", onAbort, { once: true });
-				if (signal.aborted) onAbort();
-			});
-			return Promise.race([aborted, Promise.resolve().then(() => iterator.next())]);
-		}, timeoutMs, "Timed out waiting for data from the upload source.", uploadDeadline).finally(() => {
-			if (onAbort) signal.removeEventListener("abort", onAbort);
-		});
-	}
 	var MAX_UPLOAD_PAYLOAD_BYTES = 0xfffffff3;
 	var DEFAULT_READ_TIMEOUT_MS = 3e4;
 	var READ_IDLE_TIMEOUT_MESSAGE = "Timed out waiting for data from the MTP device.";
@@ -1605,12 +1704,7 @@
 	* @typedef {object} DownloadStreamOptions
 	* @property {number} [chunkSize] Bytes per partial read. Default 1048576.
 	*/
-	/**
-	* @typedef {object} UploadStreamOptions
-	* @property {number} [uploadDeadline]
-	* @property {AbortSignal} [signal]
-	* @property {(sent: number) => void} [onProgress]
-	*/
+	/** @typedef {import('./transfers/data-out.js').UploadStreamOptions} UploadStreamOptions */
 	var Mtp = class extends EventTarget {
 		#interruptEvents = new InterruptEvents({
 			transferIn: (endpointNumber, byteLength) => this.device.transferIn(endpointNumber, byteLength),
@@ -2033,7 +2127,10 @@
 				sendDataBytes: outboundData?.byteLength ?? 0
 			});
 			await this.write(this.buildContainerPacket(container), uploadDeadline);
-			if (outboundData != null) await this._writeDataContainer(operationCode, transactionID, outboundData, { uploadDeadline });
+			if (outboundData != null) await writeDataContainer(this, {
+				code: operationCode,
+				transactionID
+			}, outboundData, { uploadDeadline });
 			const deadline = Date.now() + this.transferDeadlineMs;
 			const firstContainer = expectData ? await this._readDataPhase(deadline, operationCode, uploadDeadline) : null;
 			if (firstContainer && firstContainer.transactionID !== transactionID) {
@@ -2134,91 +2231,6 @@
 				status: "ok",
 				bytesWritten: bytes.byteLength
 			};
-		}
-		_dataContainerHeader(code, transactionID, payloadLength) {
-			const header = /* @__PURE__ */ new Uint8Array(12);
-			writeContainerHeader(new DataView(header.buffer), 12 + payloadLength, 2, code, transactionID);
-			return header;
-		}
-		/**
-		* Write one data container from a byte buffer.
-		* @param {number} code
-		* @param {number} transactionID
-		* @param {Uint8Array} bytes
-		* @param {UploadStreamOptions} [options]
-		*/
-		async _writeDataContainer(code, transactionID, bytes, { signal, onProgress, uploadDeadline } = {}) {
-			const header = this._dataContainerHeader(code, transactionID, bytes.byteLength);
-			let bytesSent = 0;
-			if (bytes.byteLength === 0) await this.write(header, uploadDeadline);
-			else {
-				if (signal?.aborted) throw createAbortError();
-				bytesSent = await this._writeDataPayload(bytes, {
-					header,
-					signal,
-					onProgress,
-					uploadDeadline
-				});
-			}
-			await this._endDataPhase(12 + bytes.byteLength, uploadDeadline);
-			return bytesSent;
-		}
-		/**
-		* @param {number} code
-		* @param {number} transactionID
-		* @param {AsyncIterator<Uint8Array>} iterator
-		* @param {number} size
-		* @param {UploadStreamOptions} [options]
-		*/
-		async _writeDataContainerIterable(code, transactionID, iterator, size, { signal, onProgress, uploadDeadline } = {}) {
-			let pendingHeader = this._dataContainerHeader(code, transactionID, size);
-			let bytesSent = 0;
-			for (;;) {
-				if (signal?.aborted) throw createAbortError();
-				const { value, done } = await waitForUploadChunk(iterator, signal, this.uploadSourceTimeoutMs, uploadDeadline);
-				if (done) break;
-				const chunk = normalizeBytes(value);
-				if (chunk.byteLength === 0) continue;
-				if (bytesSent + chunk.byteLength > size) throw new RangeError(`Upload data exceeds the declared size of ${size} bytes.`);
-				bytesSent = await this._writeDataPayload(chunk, {
-					header: pendingHeader,
-					bytesSent,
-					signal,
-					onProgress,
-					uploadDeadline
-				});
-				pendingHeader = void 0;
-			}
-			if (pendingHeader) {
-				if (signal?.aborted) throw createAbortError();
-				await this.write(pendingHeader, uploadDeadline);
-			}
-			if (bytesSent === size) await this._endDataPhase(12 + size, uploadDeadline);
-			return bytesSent;
-		}
-		/**
-		* @param {Uint8Array} payload
-		* @param {UploadStreamOptions & {header?: Uint8Array, bytesSent?: number}} options
-		*/
-		async _writeDataPayload(payload, { header, bytesSent = 0, signal, onProgress, uploadDeadline }) {
-			let offset = 0;
-			if (header) {
-				const firstPayloadLength = Math.min(payload.byteLength, this.writeChunkSize - 12);
-				const firstPacket = new Uint8Array(12 + firstPayloadLength);
-				firstPacket.set(header);
-				firstPacket.set(payload.subarray(0, firstPayloadLength), 12);
-				await this.write(firstPacket, uploadDeadline);
-				offset = firstPayloadLength;
-				onProgress?.(bytesSent + offset);
-			}
-			while (offset < payload.byteLength) {
-				if (signal?.aborted) throw createAbortError();
-				const chunkEnd = Math.min(offset + this.writeChunkSize, payload.byteLength);
-				await this.write(payload.subarray(offset, chunkEnd), uploadDeadline);
-				offset = chunkEnd;
-				onProgress?.(bytesSent + offset);
-			}
-			return bytesSent + offset;
 		}
 		/**
 		* A data phase that ends on an exact packet boundary needs a zero-length
@@ -3032,15 +3044,19 @@
 				uploadTimeLeft(uploadDeadline);
 				await this.write(this.buildContainerPacket(this._command(CODE.SEND_OBJECT)), uploadDeadline);
 				iterator = source.iterable?.[Symbol.asyncIterator]();
-				sent = source.bytes ? await this._writeDataContainer(CODE.SEND_OBJECT.value, transactionID, source.bytes, {
+				const container = {
+					code: CODE.SEND_OBJECT.value,
+					transactionID
+				};
+				const options = {
 					signal,
 					onProgress,
 					uploadDeadline
-				}) : await this._writeDataContainerIterable(CODE.SEND_OBJECT.value, transactionID, iterator, source.size, {
-					signal,
-					onProgress,
-					uploadDeadline
-				});
+				};
+				sent = source.bytes ? await writeDataContainer(this, container, source.bytes, options) : await writeDataContainerIterable(this, container, {
+					iterator,
+					size: source.size
+				}, options);
 			} catch (error) {
 				this.transportHealthy = false;
 				Promise.resolve().then(() => iterator?.return?.()).catch(() => {});

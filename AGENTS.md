@@ -20,6 +20,7 @@ runtime dependency. Do not add analytics, telemetry or tracking code.
 | `src/mtp-session.js`          | MTP session, command queue and direct USB I/O                                               |
 | `src/protocol/`               | Protocol codes, container framing, strings, lists, information datasets and property codecs |
 | `src/transport/`              | USB interface selection, receive buffer and interrupt event reads                           |
+| `src/transfers/`              | Outbound data containers and chunking                                                       |
 | `src/internal/timeouts.js`    | Timers, upload deadlines and abort errors                                                   |
 | `test/mtp.test.js`            | Unit tests. `FakeDevice` replays containers and records writes                              |
 | `test/usb.test.js`            | Dependency contract tests for the `usb` package                                             |
@@ -51,7 +52,8 @@ Inside `src/mtp-session.js`:
 
 - `_execute()`: queues one command. `_executeDirect()` runs the command, data and
   response phases and checks the transaction ID.
-- `_writeDataPayload()`: outbound USB chunking.
+- `write()`: sends bytes to USB. `src/transfers/data-out.js` frames and chunks
+  outbound data before it calls `write()`.
 - `read()` assembles inbound containers. `readData()` and `_readResponse()`
   share `_readNonEventContainer()` to enforce the event limit.
 
