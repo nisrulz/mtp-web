@@ -11,6 +11,7 @@ export interface UsbAlternateInterface {
   interfaceClass: number;
   interfaceSubclass: number;
   interfaceProtocol: number;
+  interfaceName?: string | null;
   endpoints?: UsbEndpoint[];
 }
 

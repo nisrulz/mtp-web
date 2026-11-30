@@ -100,6 +100,10 @@ before `openSession()`. The fields follow the PTP names: `StandardVersion`,
 `DevicePropertiesSupported`, `CaptureFormats`, `ImageFormats`, `Manufacturer`,
 `Model`, `DeviceVersion` and `SerialNumber`.
 
+Use `OperationsSupported` to check whether the device reports an optional
+operation. Android extensions and MTP property operations depend on the
+device and its current USB mode.
+
 ### Device properties
 
 | Method                                          | Returns                         | Description                                                                           |

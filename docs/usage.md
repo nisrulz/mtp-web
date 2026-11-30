@@ -9,6 +9,14 @@ or an `AsyncIterable` of chunks. A whole-buffer upload needs that much free
 memory. A streaming upload needs the declared size and sends each chunk as it
 arrives.
 
+## Android phones
+
+Connect an Android phone to a host that runs `mtp-web`. On the phone, select
+**File Transfer / MTP** to access the files that the phone exposes.
+
+Call `getDeviceInfo()` and check `OperationsSupported` before you use an
+optional command. The device reports this list for its current USB mode.
+
 ## Device trust
 
 `mtp-web` does not authenticate the device. A device can report any vendor and

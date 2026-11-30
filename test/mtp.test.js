@@ -545,6 +545,71 @@ test('the ADB interface is never used as an MTP fallback', async () => {
   await assert.rejects(() => mtp.ready, /Only the Android Debug Bridge/);
 });
 
+function androidMtpInterfaceFixture(endpoints) {
+  const alternate = {
+    alternateSetting: 0,
+    interfaceClass: 0xff,
+    interfaceSubclass: 0xff,
+    interfaceProtocol: 0,
+    interfaceName: 'MTP',
+    endpoints: endpoints.map(endpoint => ({
+      ...endpoint,
+      endpointNumber: endpoint.endpointNumber + 2,
+    })),
+  };
+  return { interfaceNumber: 4, alternate, alternates: [alternate] };
+}
+
+test('Android MTP takes priority over other vendor interfaces', async t => {
+  const device = new VendorFakeDevice(response(OK, 0));
+  const open = device.open.bind(device);
+  t.mock.method(device, 'open', async () => {
+    await open();
+    const [vendorInterface] = device.configuration.interfaces;
+    device.configuration.interfaces.push(
+      androidMtpInterfaceFixture(vendorInterface.alternate.endpoints),
+    );
+  });
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+
+  assert.equal(device.claimedInterface, 4);
+  assert.equal(device.writes[0].endpointNumber, 6);
+});
+
+test('an Android MTP configuration takes priority over an unusable still-image configuration', async t => {
+  const device = new FakeDevice(response(OK, 0));
+  const open = device.open.bind(device);
+  t.mock.method(device, 'open', async () => {
+    await open();
+    const [stillImage] = device.configuration.interfaces;
+    device.configurations = [
+      device.configuration,
+      {
+        configurationValue: 2,
+        interfaces: [
+          androidMtpInterfaceFixture(stillImage.alternate.endpoints),
+        ],
+      },
+    ];
+    stillImage.alternate.endpoints = [];
+  });
+  t.mock.method(device, 'selectConfiguration', async value => {
+    device.selectedConfiguration = value;
+    device.configuration = device.configurations.find(
+      configuration => configuration.configurationValue === value,
+    );
+  });
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+
+  assert.equal(device.selectedConfiguration, 2);
+  assert.equal(device.claimedInterface, 4);
+  assert.equal(device.writes[0].endpointNumber, 4);
+});
+
 test('the MTP alternate interface is selected and claimed', async () => {
   const device = new AlternateFakeDevice(concatBytes([response(OK, 0)]));
   const mtp = new Mtp(0x1234, 0x5678, device);

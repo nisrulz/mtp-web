@@ -162,9 +162,41 @@ const SETUP_TIMEOUT_MS = 15000;
 const USB_CLASS_STILL_IMAGE = 0x06;
 const USB_CLASS_VENDOR = 0xff;
 const USB_SUBCLASS_ADB = 0x42;
+const USB_SUBCLASS_STILL_IMAGE_CAPTURE = 0x01;
+const USB_PROTOCOL_PTP = 0x01;
 const TRANSPORT_OUT_OF_SYNC =
   'The MTP transport is out of sync after a failed transfer. ' +
   'Reconnect the device before you send another command.';
+
+function mtpInterfaceType(alternate) {
+  if (
+    alternate.interfaceClass === USB_CLASS_STILL_IMAGE &&
+    alternate.interfaceSubclass === USB_SUBCLASS_STILL_IMAGE_CAPTURE &&
+    alternate.interfaceProtocol === USB_PROTOCOL_PTP
+  ) {
+    return 'still-image';
+  }
+  if (
+    alternate.interfaceClass === USB_CLASS_VENDOR &&
+    alternate.interfaceSubclass === 0xff &&
+    alternate.interfaceProtocol === 0 &&
+    alternate.interfaceName === 'MTP'
+  ) {
+    return 'android';
+  }
+  return null;
+}
+
+function bulkEndpointPair(alternate) {
+  const endpoints = alternate.endpoints ?? [];
+  const inEndpoint = endpoints.find(
+    endpoint => endpoint.direction === 'in' && endpoint.type === 'bulk',
+  );
+  const outEndpoint = endpoints.find(
+    endpoint => endpoint.direction === 'out' && endpoint.type === 'bulk',
+  );
+  return inEndpoint && outEndpoint ? { inEndpoint, outEndpoint } : null;
+}
 
 const CODE = {
   GET_DEVICE_INFO: { value: 0x1001, name: 'GetDeviceInfo' },
@@ -1900,16 +1932,16 @@ class Mtp extends EventTarget {
   async _selectConfiguration() {
     const current = this.device.configuration;
     const configurations = this.device.configurations ?? [];
-    let target = current;
-
-    if (!this._hasMtpInterface(current)) {
-      target =
-        configurations.find(configuration =>
-          this._hasMtpInterface(configuration),
-        ) ??
-        current ??
-        configurations[0];
-    }
+    const candidates = current ? [current, ...configurations] : configurations;
+    const target =
+      candidates.find(configuration =>
+        this._hasMtpInterface(configuration, 'still-image'),
+      ) ??
+      candidates.find(configuration =>
+        this._hasMtpInterface(configuration, 'android'),
+      ) ??
+      current ??
+      configurations[0];
 
     if (target == null) {
       await withTimeout(
@@ -1936,14 +1968,12 @@ class Mtp extends EventTarget {
     return this.device.configuration ?? target;
   }
 
-  _hasMtpInterface(configuration) {
-    if (configuration == null) {
-      return false;
-    }
-
+  _hasMtpInterface(configuration, interfaceType) {
     return (configuration.interfaces ?? []).some(iface =>
       this._alternates(iface).some(
-        alternate => alternate.interfaceClass === USB_CLASS_STILL_IMAGE,
+        alternate =>
+          mtpInterfaceType(alternate) === interfaceType &&
+          bulkEndpointPair(alternate) != null,
       ),
     );
   }
@@ -1956,29 +1986,23 @@ class Mtp extends EventTarget {
   }
 
   /**
-   * Choose the best interface for MTP: every still-image candidate first, then
-   * a vendor-specific bulk interface. ADB is never a valid fallback.
+   * Prefer standard still-image interfaces and then named Android MTP
+   * interfaces over generic bulk interfaces.
    */
   _findBulkInterfaces(configuration) {
     if (configuration == null) {
       throw new Error('The USB device has no active configuration.');
     }
 
-    const mtp = [];
+    const stillImage = [];
+    const androidMtp = [];
     const fallback = [];
     let sawAdb = false;
 
     for (const iface of configuration.interfaces ?? []) {
       for (const alternate of this._alternates(iface)) {
-        const endpoints = alternate.endpoints ?? [];
-        const epOut = endpoints.find(
-          ep => ep.direction === 'out' && ep.type === 'bulk',
-        );
-        const epIn = endpoints.find(
-          ep => ep.direction === 'in' && ep.type === 'bulk',
-        );
-
-        if (!epOut || !epIn) {
+        const endpoints = bulkEndpointPair(alternate);
+        if (!endpoints) {
           continue;
         }
 
@@ -1990,30 +2014,33 @@ class Mtp extends EventTarget {
           continue;
         }
 
+        const { inEndpoint, outEndpoint } = endpoints;
         const candidate = {
           interfaceNumber: iface.interfaceNumber,
           alternateSetting: alternate.alternateSetting ?? 0,
-          outEPnum: epOut.endpointNumber,
-          inEPnum: epIn.endpointNumber,
-          outPacketSize: epOut.packetSize || 512,
-          inPacketSize: epIn.packetSize || 512,
+          outEPnum: outEndpoint.endpointNumber,
+          inEPnum: inEndpoint.endpointNumber,
+          outPacketSize: outEndpoint.packetSize || 512,
+          inPacketSize: inEndpoint.packetSize || 512,
         };
 
-        const isMtp =
-          alternate.interfaceClass === USB_CLASS_STILL_IMAGE &&
-          alternate.interfaceSubclass === 1 &&
-          alternate.interfaceProtocol === 1;
-
-        if (isMtp) {
-          mtp.push(candidate);
+        const interfaceType = mtpInterfaceType(alternate);
+        if (interfaceType === 'still-image') {
+          stillImage.push(candidate);
+        } else if (interfaceType === 'android') {
+          androidMtp.push(candidate);
         } else {
           fallback.push(candidate);
         }
       }
     }
 
-    if (mtp.length > 0) {
-      return mtp;
+    if (stillImage.length > 0) {
+      return stillImage;
+    }
+
+    if (androidMtp.length > 0) {
+      return androidMtp;
     }
 
     if (fallback.length > 0) {

@@ -21,8 +21,10 @@ Another process owns the interface. Close these programs and try again:
 - Another tab or window of the same page
 - Another Electron or Node process that opened the device
 
-The library selects the configuration that contains the MTP interface. It tries
-each MTP alternate setting. It resets the device one time after a claim failure.
+The library looks for a Still Image interface with bulk IN and OUT endpoints.
+It can also select the Android vendor interface `0xff/0xff/0x00` when the
+interface name is `MTP`. It tries each matching alternate setting. It resets
+the device one time after a claim failure.
 Interface cleanup has a 15-second timeout. The library tries another candidate
 when one is available.
 On macOS the system can keep the device after a crash. Unplug the device and
