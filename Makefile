@@ -2,6 +2,8 @@ SHELL := /bin/sh
 
 NODE ?= node
 NPX ?= npx --no-install
+COREPACK ?= npx --yes --package=corepack@0.34.7 -- corepack
+YARN ?= $(COREPACK) yarn
 
 .DEFAULT_GOAL := help
 
@@ -13,10 +15,10 @@ help: ## List the available targets
 	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 install: ## Install the Node.js dependencies
-	yarn install --frozen-lockfile
+	$(YARN) install --immutable
 
 upgrade-deps: ## Upgrade all dependencies to their latest releases
-	yarn upgrade --latest
+	$(YARN) up '*'
 
 test: ## Run the unit tests
 	$(NODE) --test test/mtp.test.js test/usb.test.js test/browser.test.js
@@ -42,7 +44,7 @@ typecheck-types: ## Type-check the TypeScript consumer fixture
 check: format-check lint typecheck typecheck-types demo-bundle-check test ## Run every automated check
 
 audit: ## Check the dependencies for known vulnerabilities
-	yarn audit --level high
+	$(YARN) npm audit --recursive --severity high
 
 e2e: ## Run the E2E suite against a physical device
 	$(NODE) --test e2e/device.test.js

@@ -36,8 +36,9 @@ make install
 ```
 
 Node.js 18 or newer is necessary for the library. `usb` 3 installs prebuilt
-binaries. The developer tools need Node.js 22.12 or newer and Yarn 1.22 or
-newer.
+binaries. The developer tools need Node.js 22.12 or newer. The repository pins
+Yarn 4.19.0 and Corepack 0.34.7. The Makefile runs both pinned versions.
+Yarn telemetry is disabled for this repository.
 
 Run `make help` to list every target.
 Run `make upgrade-deps` to update `package.json` and `yarn.lock` to the latest
