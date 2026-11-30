@@ -2568,6 +2568,26 @@ test('closeSession sends no parameters and accepts SessionNotOpen', async () => 
   assert.deepEqual(commandParameters(device, 1), []);
 });
 
+test('read assembles a split header and retains the next container', async t => {
+  const device = new FakeDevice(
+    concatBytes([response(OK, 1), response(OK, 2, [42])]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  const transferIn = device.transferIn.bind(device);
+  let transfers = 0;
+  t.mock.method(device, 'transferIn', (endpoint, length) => {
+    transfers += 1;
+    return transferIn(endpoint, transfers === 1 ? 7 : length);
+  });
+
+  assert.equal((await mtp.read()).transactionID, 1);
+  const second = await mtp.read();
+  assert.equal(second.transactionID, 2);
+  assert.deepEqual(second.parameters, [42]);
+  assert.equal(transfers, 2);
+});
+
 test('read rejects a header with a length below 12', async () => {
   const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(headerPacket(11)));
   await mtp.ready;

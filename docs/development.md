@@ -3,39 +3,46 @@
 ## Project layout
 
 ```text
-src/mtp.js                 public API, USB session and MTP commands
-src/node.js                Node.js entry that installs the usb shim
-src/mtp.d.ts               hand-written TypeScript declarations
-src/usb.d.ts               type shim for the usb package
-src/protocol/binary.js      byte views, MTP strings and integer lists
-src/protocol/codes.js       operation, response, event and property codes
-src/protocol/containers.js  container headers and packets
-src/protocol/datasets.js    device, storage and object information
-src/protocol/properties.js  property values, descriptors and lists
-test/mtp.test.js           unit tests with a fake USB device
-test/usb.test.js           dependency contract tests for usb
-test/browser.test.js       browser entry and Vite build tests
-test/types/consumer.ts     TypeScript consumer fixture
-e2e/device.test.js         physical-device WebUSB tests with Puppeteer
-e2e/fixture.html           test page for the E2E suite
-e2e/server.js              local HTTP server for the E2E page
-scripts/manual-test.js     hardware smoke test
-scripts/build-demo.js      builds the standalone demo bundle
-scripts/release.sh         releases a version and publishes it
-_site/index.html           browser demo page
-_site/script.js            browser demo source logic
-_site/demo.js              generated standalone demo bundle
-_site/style.css            browser demo styles
-_site/img/logo.svg         generated demo logo
-img/logo.svg               project logo and favicon source
-docs/                      user and maintainer guides
-Makefile                   developer commands
-tsconfig.json              JavaScript type-check options
-tsconfig.types.json        TypeScript fixture options
+src/mtp.js                         public library exports
+src/mtp-session.js                 MTP session, command queue and direct USB I/O
+src/node.js                        Node.js entry that installs the usb shim
+src/mtp.d.ts                       hand-written TypeScript declarations
+src/usb.d.ts                       type shim for the usb package
+src/protocol/binary.js             byte views, MTP strings and integer lists
+src/protocol/codes.js              operation, response, event and property codes
+src/protocol/containers.js         container headers and packets
+src/protocol/datasets.js           device, storage and object information
+src/protocol/properties.js         property values, descriptors and lists
+src/internal/timeouts.js           timers, upload deadlines and abort errors
+src/transport/usb-interfaces.js    USB configuration and interface selection
+src/transport/interrupt-events.js  pending interrupt reads and event waits
+src/transport/receive-buffer.js    USB input bytes across container boundaries
+test/mtp.test.js                   unit tests with a fake USB device
+test/usb.test.js                   dependency contract tests for usb
+test/browser.test.js               browser entry and Vite build tests
+test/types/consumer.ts             TypeScript consumer fixture
+e2e/device.test.js                 physical-device WebUSB tests with Puppeteer
+e2e/fixture.html                   test page for the E2E suite
+e2e/server.js                      local HTTP server for the E2E page
+scripts/manual-test.js             hardware smoke test
+scripts/build-demo.js              builds the standalone demo bundle
+scripts/release.sh                 releases a version and publishes it
+_site/index.html                   browser demo page
+_site/script.js                    browser demo source logic
+_site/demo.js                      generated standalone demo bundle
+_site/style.css                    browser demo styles
+_site/img/logo.svg                 generated demo logo
+img/logo.svg                       project logo and favicon source
+docs/                              user and maintainer guides
+Makefile                           developer commands
+tsconfig.json                      JavaScript type-check options
+tsconfig.types.json                TypeScript fixture options
 ```
 
-Add protocol codes and data codecs in `src/protocol/`. Keep USB transfers and
-command sequencing in `src/mtp.js`. Export public helpers from `src/mtp.js`.
+Add protocol codes and data codecs in `src/protocol/`. Find USB interface
+selection and receive state in `src/transport/`. Keep direct USB I/O, session
+state and command sequencing in `src/mtp-session.js`. Export public helpers
+from `src/mtp.js`.
 
 ## Setup
 

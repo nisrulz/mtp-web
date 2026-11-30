@@ -16,8 +16,11 @@ runtime dependency. Do not add analytics, telemetry or tracking code.
 
 | Path                          | Owns                                                                                        |
 | ----------------------------- | ------------------------------------------------------------------------------------------- |
-| `src/mtp.js`                  | Public API, USB session, transfer state and MTP commands                                    |
+| `src/mtp.js`                  | Public exports for the browser and Node.js entries                                          |
+| `src/mtp-session.js`          | MTP session, command queue and direct USB I/O                                               |
 | `src/protocol/`               | Protocol codes, container framing, strings, lists, information datasets and property codecs |
+| `src/transport/`              | USB interface selection, receive buffer and interrupt event reads                           |
+| `src/internal/timeouts.js`    | Timers, upload deadlines and abort errors                                                   |
 | `test/mtp.test.js`            | Unit tests. `FakeDevice` replays containers and records writes                              |
 | `test/usb.test.js`            | Dependency contract tests for the `usb` package                                             |
 | `e2e/device.test.js`          | Physical-device WebUSB suite. Puppeteer drives the browser and the real device              |
@@ -44,7 +47,7 @@ runtime dependency. Do not add analytics, telemetry or tracking code.
 | `package.json`                | Name, version, `files`, `main`, `engines` and the test script                               |
 | `img/logo.svg`                | Project logo and favicon source                                                             |
 
-Inside `src/mtp.js`:
+Inside `src/mtp-session.js`:
 
 - `_execute()`: queues one command. `_executeDirect()` runs the command, data and
   response phases and checks the transaction ID.
