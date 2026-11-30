@@ -2885,6 +2885,70 @@ test('recover reopens the transport and starts a new session', async () => {
   assert.deepEqual(await mtp.getStorageIDs(), [1, 2]);
 });
 
+test('recover ignores a late partial completion from a timed-out write', async t => {
+  const device = new RecoveryFakeDevice(
+    response(OK, 0),
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1004, 1, countU32Fixture([1, 2])),
+      response(OK, 1),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device, { writeTimeoutMs: 25 });
+  await mtp.ready;
+  await mtp.openSession();
+
+  let completeWrite;
+  const oldTransfer = new Promise(resolve => {
+    completeWrite = resolve;
+  });
+  const transferOut = device.transferOut.bind(device);
+  device.transferOut = async (endpoint, bytes) => {
+    const shouldStall = device.writes.length === 1;
+    const result = await transferOut(endpoint, bytes);
+    return shouldStall ? oldTransfer : result;
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const timedOut = assert.rejects(
+    mtp.deleteObject(9),
+    /Timed out waiting for the MTP device to accept data/,
+  );
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(device.writes.length, 2);
+  t.mock.timers.tick(25);
+  await timedOut;
+
+  assert.equal(mtp.isTransportHealthy(), false);
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+  assert.equal(device.writes.length, 2);
+
+  device.useRecovery = true;
+  await mtp.recover();
+
+  completeWrite({ status: 'ok', bytesWritten: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(mtp.isTransportHealthy(), true);
+  assert.deepEqual(await mtp.getStorageIDs(), [1, 2]);
+  const commands = device.writes.map(({ bytes }) => {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const packet = parseContainerPacket(view);
+    return [
+      packet.typeValue,
+      packet.codeValue,
+      packet.transactionID,
+      packet.parameters,
+    ];
+  });
+  assert.deepEqual(commands, [
+    [COMMAND_BLOCK, 0x1002, 0, [1]],
+    [COMMAND_BLOCK, 0x100b, 1, [9]],
+    [COMMAND_BLOCK, 0x1002, 0, [1]],
+    [COMMAND_BLOCK, 0x1004, 1, []],
+  ]);
+});
+
 test('recover rejects a second concurrent call', async () => {
   const device = new RecoveryFakeDevice(
     concatBytes([response(OK, 0), dataPacket(0x1004, 2, countU32Fixture([1]))]),
