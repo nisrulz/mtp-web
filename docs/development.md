@@ -69,9 +69,10 @@ network access.
 
 The unit tests run on `node:test` and need no hardware. A fake device replays
 MTP containers. The tests cover the reader, the writer, the transaction checks
-and the error paths. The tests compare each upload byte with the recorded
-transfers. `test/usb.test.js` checks the `usb` 3 WebUSB contract. Run the
-hardware smoke test after you change the `usb` version.
+and the error paths. They cover stalled `clearHalt()` and `releaseInterface()`
+cleanup calls. The tests compare each upload byte with the recorded transfers.
+`test/usb.test.js` checks the `usb` 3 WebUSB contract. Run the hardware smoke
+test after you change the `usb` version.
 
 ## Physical-device E2E suite
 

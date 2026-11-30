@@ -1982,9 +1982,13 @@ class Mtp extends EventTarget {
         return null;
       } catch (error) {
         lastError = error;
-        await this.device
-          .releaseInterface(candidate.interfaceNumber)
-          .catch(() => {});
+        await withTimeout(
+          Promise.resolve().then(() =>
+            this.device.releaseInterface(candidate.interfaceNumber),
+          ),
+          SETUP_TIMEOUT_MS,
+          'Timed out while releasing the MTP interface.',
+        ).catch(() => {});
       }
     }
 
@@ -2688,7 +2692,13 @@ class Mtp extends EventTarget {
       endpointNumber,
       error,
     });
-    await this.device.clearHalt(direction, endpointNumber).catch(clearError => {
+    await withTimeout(
+      Promise.resolve().then(() =>
+        this.device.clearHalt(direction, endpointNumber),
+      ),
+      SETUP_TIMEOUT_MS,
+      'Timed out while clearing the MTP endpoint halt.',
+    ).catch(clearError => {
       this._log('warn', 'could not clear endpoint halt', {
         direction,
         endpointNumber,

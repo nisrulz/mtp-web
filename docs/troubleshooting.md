@@ -23,6 +23,8 @@ Another process owns the interface. Close these programs and try again:
 
 The library selects the configuration that contains the MTP interface. It tries
 each MTP alternate setting. It resets the device one time after a claim failure.
+Interface cleanup has a 15-second timeout. The library tries another candidate
+when one is available.
 On macOS the system can keep the device after a crash. Unplug the device and
 connect it again.
 

@@ -421,6 +421,34 @@ test('Mtp rejects invalid resource limits', () => {
   );
 });
 
+test('failed interface cleanup does not hang when releaseInterface stalls', async t => {
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)));
+  await mtp.ready;
+
+  const claimError = new Error('The interface is busy.');
+  mtp.device.claimInterface = async () => {
+    throw claimError;
+  };
+  mtp.device.releaseInterface = () => new Promise(() => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const cleanup = mtp
+    ._claimInterfaces([{ interfaceNumber: 0, alternateSetting: 0 }])
+    .then(
+      error => error,
+      error => error,
+    );
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.runAll();
+
+  const error = await Promise.race([
+    cleanup,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.equal(error, claimError);
+});
+
 test('read rejects a container above the configured limit', async () => {
   const stream = concatBytes([response(OK, 0), headerPacket(64)]);
   const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream), {
@@ -2023,6 +2051,31 @@ test('write rejects a failed or stalled transfer', async () => {
   mtp.transportHealthy = true;
   mtp.device.transferOut = async () => ({ status: 'ok', bytesWritten: 0 });
   await assert.rejects(() => mtp.write(new Uint8Array([1])), /stalled/);
+});
+
+test('a stalled clearHalt does not hide the original write error', async t => {
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)));
+  await mtp.ready;
+  mtp.device.transferOut = async () => {
+    throw new Error('USB transfer failed.');
+  };
+  mtp.device.clearHalt = () => new Promise(() => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const write = mtp.write(Uint8Array.of(1)).then(
+    () => null,
+    error => error,
+  );
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.runAll();
+
+  const error = await Promise.race([
+    write,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.ok(error instanceof Error);
+  assert.equal(error.message, 'USB transfer failed.');
 });
 
 test('sendObjectPropertyList sends the 64-bit size and zeroed handles', async () => {
