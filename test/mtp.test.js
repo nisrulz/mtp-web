@@ -34,6 +34,16 @@ const EVENT_BLOCK = 4;
 const OK = 0x2001;
 const GENERAL_ERROR = 0x2002;
 
+function enableTimeoutMock(t) {
+  const apis = ['setTimeout'];
+  // Node.js 18 uses the original array form of the mock timer API.
+  if (process.versions.node.startsWith('18.')) {
+    t.mock.timers.enable(apis);
+    return;
+  }
+  t.mock.timers.enable({ apis });
+}
+
 function dataPacket(code, transactionID, payload) {
   const buffer = new ArrayBuffer(12 + payload.byteLength);
   const view = new DataView(buffer);
@@ -484,7 +494,7 @@ test('failed interface cleanup does not hang when releaseInterface stalls', asyn
     throw claimError;
   };
   mtp.device.releaseInterface = () => new Promise(() => {});
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const cleanup = mtp
     ._claimInterfaces([{ interfaceNumber: 0, alternateSetting: 0 }])
@@ -567,7 +577,7 @@ for (const {
     );
     const now = Date.now();
     t.mock.method(Date, 'now', () => now);
-    t.mock.timers.enable({ apis: ['setTimeout'] });
+    enableTimeoutMock(t);
 
     const outcome = mtp
       .read(now + transferDeadlineMs, now + uploadDeadlineMs)
@@ -609,7 +619,7 @@ for (const uploadDeadlineMs of [50, Infinity]) {
     );
     let now = Date.now();
     t.mock.method(Date, 'now', () => now);
-    t.mock.timers.enable({ apis: ['setTimeout'] });
+    enableTimeoutMock(t);
 
     const outcome = mtp
       .read(now + 25, now + uploadDeadlineMs)
@@ -1117,7 +1127,7 @@ test('write uses the configured timeout and poisons the transport', async t => {
   });
   await mtp.ready;
   mtp.device.transferOut = () => new Promise(() => {});
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const write = mtp.write(Uint8Array.of(1));
   const outcome = write.then(
@@ -1156,7 +1166,7 @@ test('write defaults to a 30000 ms timeout', async t => {
   const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)));
   await mtp.ready;
   mtp.device.transferOut = () => new Promise(() => {});
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const write = mtp.write(Uint8Array.of(1));
   const outcome = write.then(
@@ -2678,7 +2688,7 @@ test('a stalled clearHalt does not hide the original write error', async t => {
     throw new Error('USB transfer failed.');
   };
   mtp.device.clearHalt = () => new Promise(() => {});
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const write = mtp.write(Uint8Array.of(1)).then(
     () => null,
@@ -3723,7 +3733,7 @@ test('readEvent uses interrupt IN while a bulk command runs', async t => {
   const mtp = new Mtp(0x1234, 0x5678, device);
   await mtp.ready;
   await mtp.openSession();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const reading = mtp.readEvent(25);
   const eventOutcome = reading.catch(error => error);
@@ -3748,7 +3758,7 @@ test('readEvent reuses the pending interrupt transfer after a timeout', async t 
   const mtp = new Mtp(0x1234, 0x5678, device);
   await mtp.ready;
   await mtp.openSession();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const firstOutcome = mtp.readEvent(25).catch(error => error);
   await new Promise(resolve => setImmediate(resolve));
@@ -3780,7 +3790,7 @@ test('readEvent delivers one interrupt event that arrived between waits', async 
   const mtp = new Mtp(0x1234, 0x5678, device);
   await mtp.ready;
   await mtp.openSession();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const timeout = assert.rejects(
     mtp.readEvent(25),
@@ -3805,7 +3815,7 @@ test('readEvent rejects invalid interrupt frames and keeps bulk healthy', async 
   const mtp = new Mtp(0x1234, 0x5678, device);
   await mtp.ready;
   await mtp.openSession();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const frames = [
     new Uint8Array(8),
@@ -3835,7 +3845,7 @@ test('readEvent discards an old interrupt transfer when the device recovers', as
   const mtp = new Mtp(0x1234, 0x5678, device);
   await mtp.ready;
   await mtp.openSession();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const oldOutcome = mtp.readEvent(25).catch(error => error);
   await new Promise(resolve => setImmediate(resolve));
@@ -3875,7 +3885,7 @@ test('close releases a pending interrupt event waiter', async t => {
   const mtp = new Mtp(0x1234, 0x5678, device);
   await mtp.ready;
   await mtp.openSession();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const waiting = assert.rejects(
     mtp.readEvent(25),
@@ -4007,7 +4017,7 @@ test('recover ignores a late partial completion from a timed-out write', async t
     const result = await transferOut(endpoint, bytes);
     return shouldStall ? oldTransfer : result;
   };
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const timedOut = assert.rejects(
     mtp.deleteObject(9),
@@ -4675,7 +4685,7 @@ test('the upload deadline bounds a pending USB write', async t => {
   });
   const now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const outcome = mtp
     .uploadFile({
@@ -4714,7 +4724,7 @@ test('the upload deadline bounds the final response wait', async t => {
   });
   const now = Date.now();
   t.mock.method(Date, 'now', () => now);
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const outcome = mtp
     .uploadFile({
@@ -4759,7 +4769,7 @@ test('uploadFile times out waiting for its source and poisons the transport', as
       };
     },
   };
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const outcome = mtp
     .uploadFile({
@@ -4810,7 +4820,7 @@ test('uploadFile uses a 30000 ms default source timeout', async t => {
       return { next: () => new Promise(() => {}) };
     },
   };
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  enableTimeoutMock(t);
 
   const outcome = mtp
     .uploadFile({
