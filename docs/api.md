@@ -139,7 +139,7 @@ because it requests all objects, including descendants.
 
 The method reads the child handles first. It then reads the metadata for each
 handle in sequence. The device can change the folder during these reads.
-A read error rejects the call.
+A read error or a session change rejects the call.
 
 ### `getStorageIDs()`
 
@@ -397,6 +397,7 @@ fit within `maxContainerLength` and the 32-bit container length. A device can
 return fewer bytes than requested. The method advances by the number of bytes
 it receives. It throws if the device returns no data before the declared size
 or sends more bytes than requested.
+The iterator throws if the MTP session changes before it reads another chunk.
 
 ### `close()`
 

@@ -338,6 +338,26 @@ async function openMtp(stream, options) {
   return { mtp, device };
 }
 
+function holdCloseSessionTransfer(t, device) {
+  let release;
+  const held = new Promise(resolve => {
+    release = resolve;
+  });
+  const transferOut = device.transferOut.bind(device);
+  t.mock.method(device, 'transferOut', async (endpoint, bytes) => {
+    const packet = new DataView(
+      bytes.buffer,
+      bytes.byteOffset,
+      bytes.byteLength,
+    );
+    if (packet.getUint16(6, true) === 0x1003) {
+      await held;
+    }
+    return transferOut(endpoint, bytes);
+  });
+  return release;
+}
+
 function eventPacket(transactionID, code = 0x4000) {
   return new Uint8Array(
     buildContainerPacket(transactionID, {
@@ -2409,6 +2429,32 @@ test('listFolder rejects invalid options before reading from the device', async 
   assert.equal(device.writes.length, 1);
 });
 
+test('listFolder rejects child reads queued behind CloseSession', async t => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1007, 1, countU32Fixture([9])),
+      response(OK, 1),
+      response(OK, 2),
+      dataPacket(0x1008, 3, encodeObjectInfo({ filename: 'stale.jpg' })),
+      response(OK, 3),
+    ]),
+  );
+  const releaseClose = holdCloseSessionTransfer(t, device);
+  const listing = assert.rejects(
+    mtp.listFolder({ storageId: 0x00010001 }),
+    /MTP session changed during this operation/,
+  );
+  const closing = mtp.closeSession();
+  // Let the list queue its first metadata request while CloseSession is pending.
+  await new Promise(resolve => setImmediate(resolve));
+  releaseClose();
+
+  await closing;
+  await listing;
+  assert.equal(device.writes.length, 3);
+});
+
 test('getNumObjects sends the storage, format and parent', async () => {
   const stream = concatBytes([response(OK, 0), response(OK, 1, [0])]);
   const device = new FakeDevice(stream);
@@ -3310,14 +3356,18 @@ test('getFileStream reads past 4 GiB with the 64-bit partial command', async t =
   const { mtp, device } = await openMtp(fixture);
   const executeForData = mtp._executeForData.bind(mtp);
   const repeatedChunk = new ArrayBuffer(chunkSize);
-  t.mock.method(mtp, '_executeForData', (code, params) => {
-    // Reuse a buffer for the intervening 4095 reads.
-    if (code.value === 0x95c1 && params[1] > 0 && params[2] === 0) {
-      assert.equal(params[3], chunkSize);
-      return repeatedChunk;
-    }
-    return executeForData(code, params);
-  });
+  t.mock.method(
+    mtp,
+    '_executeForData',
+    (code, params, expectedSessionGeneration) => {
+      // Reuse a buffer for the intervening 4095 reads.
+      if (code.value === 0x95c1 && params[1] > 0 && params[2] === 0) {
+        assert.equal(params[3], chunkSize);
+        return repeatedChunk;
+      }
+      return executeForData(code, params, expectedSessionGeneration);
+    },
+  );
   const stream = mtp.getFileStream(9, { chunkSize });
   let count = 0;
   let bytes = 0;
@@ -3354,6 +3404,67 @@ test('getFileStream reads past 4 GiB with the 64-bit partial command', async t =
   assert.deepEqual(commandParameters(device, 3), [9, 0, 0, chunkSize]);
   assert.deepEqual(commandParameters(device, 4), [9, 0, 1, 2]);
   assert.deepEqual(commandParameters(device, 5), [9, 1, 1, 1]);
+});
+
+test('getFileStream does not request the next chunk after recovery', async () => {
+  const device = new RecoveryFakeDevice(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1008, 1, encodeObjectInfo({ size: 4 })),
+      response(OK, 1),
+      dataPacket(0x101b, 2, Uint8Array.of(1, 2)),
+      response(OK, 2),
+    ]),
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x101b, 1, Uint8Array.of(3, 4)),
+      response(OK, 1),
+    ]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  const stream = mtp.getFileStream(9, { chunkSize: 2 });
+  assert.deepEqual((await stream.next()).value, Uint8Array.of(1, 2));
+
+  device.useRecovery = true;
+  await mtp.recover();
+  const writesAfterRecovery = device.writes.length;
+
+  await assert.rejects(
+    stream.next(),
+    /MTP session changed during this operation/,
+  );
+  assert.equal(device.writes.length, writesAfterRecovery);
+  assert.equal(mtp.isTransportHealthy(), true);
+});
+
+test('getFileStream rejects a large size lookup queued behind CloseSession', async t => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1008, 1, encodeObjectInfo({ size: 0xffffffff })),
+      response(OK, 1),
+      response(OK, 2),
+      dataPacket(0x9803, 3, u32(0xffffffff, 0)),
+      response(OK, 3),
+      dataPacket(0x101b, 4, Uint8Array.of(1)),
+      response(OK, 4),
+    ]),
+  );
+  const releaseClose = holdCloseSessionTransfer(t, device);
+  const reading = assert.rejects(
+    mtp.getFileStream(9, { chunkSize: 1 }).next(),
+    /MTP session changed during this operation/,
+  );
+  const closing = mtp.closeSession();
+  // Let the stream queue its size lookup while CloseSession is pending.
+  await new Promise(resolve => setImmediate(resolve));
+  releaseClose();
+
+  await closing;
+  await reading;
+  assert.equal(device.writes.length, 3);
 });
 
 test('getFileStream keeps the 32-bit partial command at the exact size limit', async () => {

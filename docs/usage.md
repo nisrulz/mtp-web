@@ -360,6 +360,9 @@ new `Mtp` instance when the device was disconnected. If a bulk transfer stalls
 and the phone no longer accepts data, call `resetUsbDevice()`, unplug the cable
 and reconnect the phone.
 
+After recovery, start a new folder listing or download. Get the object or
+folder handle from the new session before you use it.
+
 ## Events
 
 ```javascript

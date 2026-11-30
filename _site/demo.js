@@ -1760,6 +1760,7 @@ class Mtp extends EventTarget {
     /** @type {PendingInterruptRead|null} */
     this._pendingInterruptRead = null;
     this.sessionOpen = false;
+    this._sessionGeneration = 0;
     this.lastError = null;
 
     // Commands share one transaction stream and one receive buffer. Run them
@@ -1828,6 +1829,7 @@ class Mtp extends EventTarget {
   }
 
   async _openDevice() {
+    this._sessionGeneration += 1;
     this._discardInterruptRead();
     this._interruptInEndpointNumber = null;
     this.usbconfig = null;
@@ -1962,6 +1964,7 @@ class Mtp extends EventTarget {
       throw new Error('USB reset is not available for this device.');
     }
 
+    this._sessionGeneration += 1;
     this._log('warn', 'resetting USB device');
     try {
       await withTimeout(
@@ -1976,6 +1979,7 @@ class Mtp extends EventTarget {
 
     this.sessionOpen = false;
     this.transportHealthy = false;
+    this._sessionGeneration += 1;
     this._clearReceiveBuffer();
     this._discardInterruptRead();
     this._log('info', 'USB device reset complete');
@@ -2591,6 +2595,15 @@ class Mtp extends EventTarget {
     });
   }
 
+  _assertSessionGeneration(expectedSessionGeneration) {
+    if (
+      expectedSessionGeneration !== undefined &&
+      expectedSessionGeneration !== this._sessionGeneration
+    ) {
+      throw new Error('The MTP session changed during this operation.');
+    }
+  }
+
   _enqueue(operation) {
     if (this._closing) {
       return Promise.reject(new Error('The MTP device is closing.'));
@@ -2616,8 +2629,12 @@ class Mtp extends EventTarget {
   /**
    * Send a command and consume its data (optional) and response phases.
    */
-  async _execute(container, options = {}) {
-    return this._enqueue(() => this._executeDirect(container, options));
+  async _execute(container, options = {}, expectedSessionGeneration) {
+    this._assertSessionGeneration(expectedSessionGeneration);
+    return this._enqueue(() => {
+      this._assertSessionGeneration(expectedSessionGeneration);
+      return this._executeDirect(container, options);
+    });
   }
 
   async _executeDirect(
@@ -2714,10 +2731,13 @@ class Mtp extends EventTarget {
     return { type: COMMAND_BLOCK, code: code.value, payload: parameters };
   }
 
-  async _executeForData(code, parameters = []) {
-    const { data } = await this._execute(this._command(code, parameters), {
-      expectData: true,
-    });
+  async _executeForData(code, parameters = [], expectedSessionGeneration) {
+    const { data } = await this._execute(
+      this._command(code, parameters),
+      { expectData: true },
+      expectedSessionGeneration,
+    );
+    this._assertSessionGeneration(expectedSessionGeneration);
     return this._dataPayloadOrEmpty(data);
   }
 
@@ -3086,6 +3106,7 @@ class Mtp extends EventTarget {
     }
 
     this.sessionOpen = true;
+    this._sessionGeneration += 1;
     return response;
   }
 
@@ -3103,6 +3124,7 @@ class Mtp extends EventTarget {
       acceptCodes: [CODE.SESSION_NOT_OPEN.value],
     });
     this.sessionOpen = false;
+    this._sessionGeneration += 1;
   }
 
   /**
@@ -3316,11 +3338,24 @@ class Mtp extends EventTarget {
    * @returns {Promise<Uint8Array>}
    */
   async getPartialObject(objectHandle, offset, length) {
-    const payload = await this._executeForData(CODE.GET_PARTIAL_OBJECT, [
-      readUint32(objectHandle, 'objectHandle'),
-      readUint32(offset, 'offset'),
-      readUint32(length, 'length'),
-    ]);
+    return this._getPartialObject(objectHandle, offset, length);
+  }
+
+  async _getPartialObject(
+    objectHandle,
+    offset,
+    length,
+    expectedSessionGeneration,
+  ) {
+    const payload = await this._executeForData(
+      CODE.GET_PARTIAL_OBJECT,
+      [
+        readUint32(objectHandle, 'objectHandle'),
+        readUint32(offset, 'offset'),
+        readUint32(length, 'length'),
+      ],
+      expectedSessionGeneration,
+    );
 
     return new Uint8Array(payload);
   }
@@ -3337,11 +3372,24 @@ class Mtp extends EventTarget {
     format = 0,
     parent = 0xffffffff,
   ) {
-    const payload = await this._executeForData(CODE.GET_OBJECT_HANDLES, [
-      readUint32(storageId, 'storageId'),
-      readUint32(format, 'format'),
-      readUint32(parent, 'parent'),
-    ]);
+    return this._getObjectHandles(storageId, format, parent);
+  }
+
+  async _getObjectHandles(
+    storageId,
+    format,
+    parent,
+    expectedSessionGeneration,
+  ) {
+    const payload = await this._executeForData(
+      CODE.GET_OBJECT_HANDLES,
+      [
+        readUint32(storageId, 'storageId'),
+        readUint32(format, 'format'),
+        readUint32(parent, 'parent'),
+      ],
+      expectedSessionGeneration,
+    );
 
     return decodeUint32List(payload);
   }
@@ -3360,11 +3408,18 @@ class Mtp extends EventTarget {
       );
     }
 
-    const handles = await this.getObjectHandles(storage, 0, parent);
+    const sessionGeneration = this._sessionGeneration;
+    const handles = await this._getObjectHandles(
+      storage,
+      0,
+      parent,
+      sessionGeneration,
+    );
     const children = [];
     for (const handle of handles) {
-      children.push(await this.getObjectInfo(handle));
+      children.push(await this._getObjectInfo(handle, sessionGeneration));
     }
+    this._assertSessionGeneration(sessionGeneration);
     return children;
   }
 
@@ -3411,7 +3466,9 @@ class Mtp extends EventTarget {
       throw new RangeError(`chunkSize must not exceed ${maxChunkSize} bytes.`);
     }
 
-    const size = await this._getFileStreamSize(handle);
+    const sessionGeneration = this._sessionGeneration;
+    const size = await this._getFileStreamSize(handle, sessionGeneration);
+    this._assertSessionGeneration(sessionGeneration);
     const needs64BitOffsets = size > 0xffffffffn;
     const chunkSizeBigInt = BigInt(chunkSize);
     let offset = 0n;
@@ -3425,9 +3482,16 @@ class Mtp extends EventTarget {
             await this._executeForData(
               CODE.GET_PARTIAL_OBJECT_64,
               partial64Parameters(handle, offset, requested, 'loFirst'),
+              sessionGeneration,
             ),
           )
-        : await this.getPartialObject(handle, Number(offset), requested);
+        : await this._getPartialObject(
+            handle,
+            Number(offset),
+            requested,
+            sessionGeneration,
+          );
+      this._assertSessionGeneration(sessionGeneration);
       if (chunk.byteLength === 0) {
         throw new Error(`Object ended after ${offset} of ${size} bytes.`);
       }
@@ -3442,17 +3506,21 @@ class Mtp extends EventTarget {
     }
   }
 
-  async _getFileStreamSize(handle) {
-    const { size } = await this.getObjectInfo(handle);
+  async _getFileStreamSize(handle, expectedSessionGeneration) {
+    const { size } = await this._getObjectInfo(
+      handle,
+      expectedSessionGeneration,
+    );
     if (size !== 0xffffffff) {
       return BigInt(size);
     }
 
     // ObjectInfo uses this same value for objects too large for its size field.
-    const exactSize = await this.getObjectPropValue(
+    const exactSize = await this._getObjectPropValue(
       handle,
       OBJECT_PROPERTY.OBJECT_SIZE,
       MTP_DATATYPE.UINT64,
+      expectedSessionGeneration,
     );
     if (typeof exactSize !== 'bigint' || exactSize < 0xffffffffn) {
       throw new RangeError('Invalid 64-bit ObjectSize for this object.');
@@ -3597,6 +3665,7 @@ class Mtp extends EventTarget {
     return this._enqueue(async () => {
       const { response } = await this._executeDirect(this._command(code));
       this.sessionOpen = false;
+      this._sessionGeneration += 1;
       this.transportHealthy = false;
       this._discardInterruptRead();
       return response;
@@ -3626,8 +3695,16 @@ class Mtp extends EventTarget {
    * @returns {Promise<import('./mtp.d.ts').ObjectInfo>}
    */
   async getObjectInfo(objectHandle) {
+    return this._getObjectInfo(objectHandle);
+  }
+
+  async _getObjectInfo(objectHandle, expectedSessionGeneration) {
     const handle = readUint32(objectHandle, 'objectHandle');
-    const payload = await this._executeForData(CODE.GET_OBJECT_INFO, [handle]);
+    const payload = await this._executeForData(
+      CODE.GET_OBJECT_INFO,
+      [handle],
+      expectedSessionGeneration,
+    );
 
     return { handle, ...decodeObjectInfo(payload) };
   }
@@ -3767,13 +3844,23 @@ class Mtp extends EventTarget {
    * @param {number} datatype
    */
   async getObjectPropValue(objectHandle, property, datatype) {
+    return this._getObjectPropValue(objectHandle, property, datatype);
+  }
+
+  async _getObjectPropValue(
+    objectHandle,
+    property,
+    datatype,
+    expectedSessionGeneration,
+  ) {
     const handle = readUint32(objectHandle, 'objectHandle');
     const propertyCode = readUint16(property, 'property');
     const dataType = readUint16(datatype, 'datatype');
-    const payload = await this._executeForData(CODE.GET_OBJECT_PROP_VALUE, [
-      handle,
-      propertyCode,
-    ]);
+    const payload = await this._executeForData(
+      CODE.GET_OBJECT_PROP_VALUE,
+      [handle, propertyCode],
+      expectedSessionGeneration,
+    );
 
     return decodePropertyValueData(payload, dataType);
   }
@@ -4321,6 +4408,7 @@ class Mtp extends EventTarget {
       this.usbconfig = null;
       this._interruptInEndpointNumber = null;
       this.sessionOpen = false;
+      this._sessionGeneration += 1;
       this._clearReceiveBuffer();
       this.state = 'closed';
       this.dispatchEvent(new Event('close'));
