@@ -58,5 +58,10 @@
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
   },
-  "packageManager": "yarn@4.19.0"
+  "packageManager": "yarn@4.19.0",
+  "dependenciesMeta": {
+    "puppeteer": {
+      "built": true
+    }
+  }
 }
