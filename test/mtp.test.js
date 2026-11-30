@@ -4578,6 +4578,43 @@ test('a data-block transaction mismatch marks the transport unhealthy', async ()
   assert.equal(mtp.transportHealthy, false);
 });
 
+test('a stale partial-read error cannot trigger a retry', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      response(0x2006, 7),
+      dataPacket(0x95c1, 2, Uint8Array.of(1)),
+      response(OK, 2),
+    ]),
+  );
+
+  await assert.rejects(
+    () => mtp.getPartial(9, 0, 1),
+    /Unexpected transaction ID 7 \(expected 1\)/,
+  );
+  assert.equal(mtp.isTransportHealthy(), false);
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+  assert.equal(device.writes.length, 2);
+});
+
+test('a data block for another operation marks the transport unhealthy', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1007, 1, countU32Fixture([1])),
+      response(OK, 1),
+    ]),
+  );
+
+  await assert.rejects(
+    () => mtp.getStorageIDs(),
+    /Unexpected data-block operation GetObjectHandles \(expected GetStorageIDs\)/,
+  );
+  assert.equal(mtp.isTransportHealthy(), false);
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+  assert.equal(device.writes.length, 2);
+});
+
 test('isSupported accepts Chromium with WebUSB', () => {
   const usb = {
     requestDevice: async () => {},

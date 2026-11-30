@@ -2415,17 +2415,29 @@ class Mtp extends EventTarget {
     operationCode,
     uploadDeadline,
   ) {
+    const container = await this._readDataPhase(
+      deadline,
+      operationCode,
+      uploadDeadline,
+    );
+    if (
+      container.typeValue === RESPONSE_BLOCK &&
+      container.codeValue !== CODE.OK.value
+    ) {
+      throw new MtpResponseError(container, operationCode);
+    }
+    return container;
+  }
+
+  async _readDataPhase(deadline, operationCode, uploadDeadline) {
     const container = await this._readNonEventContainer(
       deadline,
       uploadDeadline,
     );
-    if (container.typeValue === DATA_BLOCK) {
-      return container;
-    }
-    if (container.typeValue === RESPONSE_BLOCK) {
-      if (container.codeValue !== CODE.OK.value) {
-        throw new MtpResponseError(container, operationCode);
-      }
+    if (
+      container.typeValue === DATA_BLOCK ||
+      container.typeValue === RESPONSE_BLOCK
+    ) {
       return container;
     }
 
@@ -2632,7 +2644,7 @@ class Mtp extends EventTarget {
     // A large property list must not consume the time reserved for the reply.
     const deadline = Date.now() + this.transferDeadlineMs;
     const firstContainer = expectData
-      ? await this.readData(deadline, operationCode, uploadDeadline)
+      ? await this._readDataPhase(deadline, operationCode, uploadDeadline)
       : null;
     if (firstContainer && firstContainer.transactionID !== transactionID) {
       this.transportHealthy = false;
@@ -2646,6 +2658,15 @@ class Mtp extends EventTarget {
       );
     }
 
+    const data =
+      firstContainer?.typeValue === DATA_BLOCK ? firstContainer : null;
+    if (data && data.codeValue !== operationCode) {
+      this.transportHealthy = false;
+      throw new Error(
+        `Unexpected data-block operation ${findName(CODE, data.codeValue)} ` +
+          `(expected ${operationName}).`,
+      );
+    }
     const response =
       firstContainer?.typeValue === RESPONSE_BLOCK
         ? firstContainer
@@ -2655,8 +2676,6 @@ class Mtp extends EventTarget {
             operationCode,
             uploadDeadline,
           );
-    const data =
-      firstContainer?.typeValue === DATA_BLOCK ? firstContainer : null;
     this._log('debug', 'response', {
       code: response.code,
       codeValue: response.codeValue,

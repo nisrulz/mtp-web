@@ -416,7 +416,7 @@ Calling it again returns the same promise. It emits `close` one time.
 
 ## Errors
 
-A response code other than `OK` rejects with `MtpResponseError`:
+An error response for the current transaction rejects with `MtpResponseError`:
 
 | Field           | Description                                              |
 | --------------- | -------------------------------------------------------- |
@@ -433,11 +433,10 @@ Common codes: `GeneralError` (`0x2002`), `SessionNotOpen` (`0x2003`),
 `StoreReadOnly` (`0x200e`), `AccessDenied` (`0x200f`),
 `SessionAlreadyOpen` (`0x201e`).
 
-A transport problem rejects with a plain `Error`. The causes are a USB status
-other than `ok`, an unexpected transaction ID, a malformed container, or no data
-for 30 seconds. These failures set `transportHealthy` to false. Every later
-command rejects with the transport-out-of-sync error until you create a new
-`Mtp` instance.
+A data block or response block must carry the current transaction ID. A data
+block must also carry the current operation code. A mismatch sets
+`transportHealthy` to false. The command rejects with a transport error.
+Call `recover()` before you send another command.
 
 ## Exported helpers
 
