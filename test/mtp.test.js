@@ -516,6 +516,24 @@ test('commands fail fast after the transport is out of sync', async () => {
   await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
 });
 
+test('descriptor reads respect the out-of-sync gate', async t => {
+  const { mtp, device } = await openMtp(response(OK, 0));
+  const writes = t.mock.method(device, 'transferOut', async () => {
+    throw new Error('USB write failed');
+  });
+
+  await assert.rejects(() => mtp.getStorageIDs(), /USB write failed/);
+  const blocked = await Promise.allSettled([
+    mtp.getDevicePropDesc(0x5001),
+    mtp.getObjectPropDesc(OBJECT_PROPERTY.FILE_NAME, OBJECT_FORMAT.UNDEFINED),
+  ]);
+  for (const result of blocked) {
+    assert.equal(result.status, 'rejected');
+    assert.match(result.reason.message, /transport is out of sync/);
+  }
+  assert.equal(writes.mock.callCount(), 1);
+});
+
 test('readData caps consecutive event blocks', async () => {
   const stream = concatBytes([
     response(OK, 0),
@@ -3268,21 +3286,37 @@ test('storage, protection and capture commands use the standard parameters', asy
   assert.deepEqual(commandParameters(device, 6), [9]);
 });
 
-test('resetDevice and powerDown end the session and poison the transport', async () => {
-  const reset = await openMtp(concatBytes([response(OK, 0), response(OK, 1)]));
+for (const [method, code] of [
+  ['resetDevice', 0x1010],
+  ['powerDown', 0x1013],
+]) {
+  test(`${method} ends the session before the next queued command`, async () => {
+    const { mtp, device } = await openMtp(
+      concatBytes([
+        response(OK, 0),
+        response(OK, 1),
+        dataPacket(0x1004, 2, countU32Fixture([0x00010001])),
+        response(OK, 2),
+      ]),
+    );
 
-  const resetResponse = await reset.mtp.resetDevice();
-  assert.equal(resetResponse.code, 'OK');
-  assert.equal(reset.mtp.sessionOpen, false);
-  assert.equal(reset.mtp.isTransportHealthy(), false);
+    const ending = mtp[method]();
+    const next = assert.rejects(
+      mtp.getStorageIDs(),
+      /transport is out of sync/,
+    );
 
-  const power = await openMtp(concatBytes([response(OK, 0), response(OK, 1)]));
-
-  const powerResponse = await power.mtp.powerDown();
-  assert.equal(powerResponse.code, 'OK');
-  assert.equal(power.mtp.sessionOpen, false);
-  assert.equal(power.mtp.isTransportHealthy(), false);
-});
+    assert.equal((await ending).code, 'OK');
+    await next;
+    assert.equal(mtp.sessionOpen, false);
+    assert.equal(mtp.isTransportHealthy(), false);
+    assert.equal(device.writes.length, 2);
+    assert.deepEqual(
+      device.writes[1].bytes,
+      new Uint8Array(buildContainerPacket(1, { type: COMMAND_BLOCK, code })),
+    );
+  });
+}
 
 test('setObjectPropertyList sends a property list without command parameters', async () => {
   const { mtp, device } = await openMtp(
@@ -3540,6 +3574,74 @@ test('recover reopens the transport and starts a new session', async () => {
   assert.equal(mtp.isTransportHealthy(), true);
   assert.equal(mtp.sessionOpen, true);
   assert.deepEqual(await mtp.getStorageIDs(), [1, 2]);
+});
+
+test('recover blocks new commands until the OpenSession response arrives', async t => {
+  const device = new RecoveryFakeDevice(
+    response(OK, 0),
+    concatBytes([dataPacket(0x1004, 1, countU32Fixture([1])), response(OK, 1)]),
+  );
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+
+  let completeOpen;
+  const openResponse = new Promise(resolve => {
+    completeOpen = resolve;
+  });
+  const transferIn = device.transferIn.bind(device);
+  let opening = true;
+  t.mock.method(device, 'transferIn', (endpoint, length) => {
+    if (opening) {
+      opening = false;
+      return openResponse;
+    }
+    return transferIn(endpoint, length);
+  });
+  device.useRecovery = true;
+
+  const recovery = mtp.recover();
+  await new Promise(resolve => setImmediate(resolve));
+  const healthyWhileOpening = mtp.isTransportHealthy();
+  const attemptedCommand = mtp.getStorageIDs().catch(error => error);
+  await new Promise(resolve => setImmediate(resolve));
+  const writesWhileOpening = device.writes.length;
+  completeOpen({ status: 'ok', data: new DataView(response(OK, 0).buffer) });
+  await recovery;
+  const outcome = await attemptedCommand;
+
+  assert.equal(healthyWhileOpening, false);
+  assert.equal(writesWhileOpening, 2);
+  assert.match(outcome?.message ?? '', /transport is out of sync/);
+  assert.deepEqual(await mtp.getStorageIDs(), [1]);
+});
+
+test('recover waits for USB initialization before reopening', async t => {
+  const device = new FakeDevice(response(OK, 0));
+  const open = device.open.bind(device);
+  let finishInitialization;
+  const initializing = new Promise(resolve => {
+    finishInitialization = resolve;
+  });
+  let openCount = 0;
+  t.mock.method(device, 'open', async () => {
+    openCount += 1;
+    if (openCount === 1) {
+      await initializing;
+    }
+    await open();
+  });
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  const recovered = mtp.recover();
+  await new Promise(resolve => setImmediate(resolve));
+  const opensWhileInitializing = openCount;
+  finishInitialization();
+  await mtp.ready;
+  await recovered;
+
+  assert.equal(opensWhileInitializing, 1);
+  assert.equal(openCount, 2);
+  assert.equal(mtp.sessionOpen, true);
 });
 
 test('recover ignores a late partial completion from a timed-out write', async t => {

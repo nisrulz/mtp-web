@@ -343,9 +343,9 @@ Returns the current log threshold.
 
 Reopens the USB transport and starts a new MTP session. Use it after a
 transport failure when the same `USBDevice` is still connected. It clears the
-buffered bytes and resets the transaction ID. It rejects with a clear error when
-the device is gone. Create a new `Mtp` instance when the device was
-disconnected.
+buffered bytes and resets the transaction ID. New commands reject while
+recovery is in progress. Wait for `recover()` to finish before you send a
+command. Create a new `Mtp` instance if the device disconnects.
 
 ### `resetUsbDevice()`
 

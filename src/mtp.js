@@ -1917,6 +1917,7 @@ export default class Mtp extends EventTarget {
   }
 
   async _recoverTransport() {
+    await this.ready.catch(() => {});
     await this._operationQueue.catch(() => {});
 
     if (this._closing) {
@@ -1933,9 +1934,9 @@ export default class Mtp extends EventTarget {
 
     try {
       await this._openDevice();
-      this.transportHealthy = true;
       this.state = 'open';
       await this._openSessionDirect();
+      this.transportHealthy = true;
       return this;
     } catch (error) {
       this.transportHealthy = false;
@@ -2558,7 +2559,7 @@ export default class Mtp extends EventTarget {
     if (this._closing) {
       return Promise.reject(new Error('The MTP device is closing.'));
     }
-    if (!this.transportHealthy) {
+    if (this._recovering || !this.transportHealthy) {
       return Promise.reject(new Error(TRANSPORT_OUT_OF_SYNC));
     }
 
@@ -3088,7 +3089,8 @@ export default class Mtp extends EventTarget {
    * @returns {Promise<DevicePropDesc>}
    */
   async getDevicePropDesc(property) {
-    return this._getDevicePropDescDirect(readUint16(property, 'property'));
+    const propertyCode = readUint16(property, 'property');
+    return this._enqueue(() => this._getDevicePropDescDirect(propertyCode));
   }
 
   async _getDevicePropDescDirect(property) {
@@ -3489,11 +3491,7 @@ export default class Mtp extends EventTarget {
    * new Mtp instance is required after the device reconnects.
    */
   async resetDevice() {
-    const response = await this._executeForResponse(CODE.RESET_DEVICE);
-    this.sessionOpen = false;
-    this.transportHealthy = false;
-    this._discardInterruptRead();
-    return response;
+    return this._endSessionWithCommand(CODE.RESET_DEVICE);
   }
 
   /** Run the device self-test. */
@@ -3549,11 +3547,17 @@ export default class Mtp extends EventTarget {
 
   /** Power down the device. The session ends and a new instance is required. */
   async powerDown() {
-    const response = await this._executeForResponse(CODE.POWER_DOWN);
-    this.sessionOpen = false;
-    this.transportHealthy = false;
-    this._discardInterruptRead();
-    return response;
+    return this._endSessionWithCommand(CODE.POWER_DOWN);
+  }
+
+  _endSessionWithCommand(code) {
+    return this._enqueue(async () => {
+      const { response } = await this._executeDirect(this._command(code));
+      this.sessionOpen = false;
+      this.transportHealthy = false;
+      this._discardInterruptRead();
+      return response;
+    });
   }
 
   /**
@@ -3689,9 +3693,10 @@ export default class Mtp extends EventTarget {
    * @returns {Promise<ObjectPropDesc>}
    */
   async getObjectPropDesc(property, format) {
-    return this._getObjectPropDescDirect(
-      readUint16(property, 'property'),
-      readUint16(format, 'format'),
+    const propertyCode = readUint16(property, 'property');
+    const objectFormat = readUint16(format, 'format');
+    return this._enqueue(() =>
+      this._getObjectPropDescDirect(propertyCode, objectFormat),
     );
   }
 
