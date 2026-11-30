@@ -48,8 +48,9 @@ Raise `maxContainerLength` for objects larger than 512 MiB. Raise
 `writeTimeoutMs` for a phone that pauses while it accepts upload data. Raise
 `uploadSourceTimeoutMs` when your source pauses between chunks. Raise
 `uploadDeadlineMs` for an upload that needs more total time. Raise
-`transferDeadlineMs` for slow transfers. Do not raise the limits for an
-untrusted device.
+`transferDeadlineMs` when the complete command reply needs more time.
+`readTimeoutMs` limits each USB read. The total deadline also limits a
+pending read. Do not raise the limits for an untrusted device.
 
 `getFileStream()` reads the object size before it requests chunks. It uses
 `GetPartialObject` for sizes that fit in 32 bits. For larger objects, the

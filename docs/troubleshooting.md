@@ -120,8 +120,9 @@ untrusted device.
 
 ## `MTP transfer deadline exceeded`
 
-A command did not finish within `transferDeadlineMs`. The default is 5 minutes.
-Raise the option for a slow transfer. Call `recover()` when the device is still
+The command reply took longer than `transferDeadlineMs` to read. This time
+includes any pending USB read. The default is 5 minutes. Raise the option for
+a slow transfer. Call `recover()` when the device is still
 connected. Reconnect a device that stopped answering.
 
 ## `Too many event blocks from the MTP device`

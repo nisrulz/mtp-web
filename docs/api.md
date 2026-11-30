@@ -22,19 +22,19 @@ const mtp = new Mtp(vendorId, productId, device, options);
 | `device`    | `USBDevice` | no                          | Skip discovery and use this device. `vendorId` and `productId` must then be `null` or absent. |
 | `options`   | `object`    | no                          | Resource limits. See the table below.                                                         |
 
-| Option                  | Type      | Default     | Description                                                                |
-| ----------------------- | --------- | ----------- | -------------------------------------------------------------------------- |
-| `maxContainerLength`    | `number`  | `536870912` | Largest accepted inbound container in bytes. The default is 512 MiB.       |
-| `readTimeoutMs`         | `number`  | `30000`     | Idle timeout for one USB read in milliseconds.                             |
-| `writeTimeoutMs`        | `number`  | `30000`     | Timeout for one USB OUT write in milliseconds.                             |
-| `uploadSourceTimeoutMs` | `number`  | `30000`     | Idle timeout while an upload waits for its next source chunk.              |
-| `uploadDeadlineMs`      | `number`  | `3600000`   | Total upload deadline in milliseconds. The default is 1 hour.              |
-| `transferDeadlineMs`    | `number`  | `300000`    | Total deadline for one command in milliseconds. The default is 5 minutes.  |
-| `maxEventBlocks`        | `number`  | `100`       | Maximum consecutive event blocks before the command fails.                 |
-| `logLevel`              | `string`  | `'silent'`  | `silent`, `error`, `warn`, `info` or `debug`. Logging is off by default.   |
-| `logger`                | `object`  | `console`   | Custom `debug`, `info`, `warn` and `error` functions.                      |
-| `writeChunkSize`        | `number`  | `512`       | USB OUT payload chunk size. Use `512` for the widest device compatibility. |
-| `sendZeroLengthPacket`  | `boolean` | `false`     | Send a zero-length packet when a data phase ends on a packet boundary.     |
+| Option                  | Type      | Default     | Description                                                                   |
+| ----------------------- | --------- | ----------- | ----------------------------------------------------------------------------- |
+| `maxContainerLength`    | `number`  | `536870912` | Largest accepted inbound container in bytes. The default is 512 MiB.          |
+| `readTimeoutMs`         | `number`  | `30000`     | Idle timeout for one USB read in milliseconds.                                |
+| `writeTimeoutMs`        | `number`  | `30000`     | Timeout for one USB OUT write in milliseconds.                                |
+| `uploadSourceTimeoutMs` | `number`  | `30000`     | Idle timeout while an upload waits for its next source chunk.                 |
+| `uploadDeadlineMs`      | `number`  | `3600000`   | Total upload deadline in milliseconds. The default is 1 hour.                 |
+| `transferDeadlineMs`    | `number`  | `300000`    | Total time to read a command reply in milliseconds. The default is 5 minutes. |
+| `maxEventBlocks`        | `number`  | `100`       | Maximum consecutive event blocks before the command fails.                    |
+| `logLevel`              | `string`  | `'silent'`  | `silent`, `error`, `warn`, `info` or `debug`. Logging is off by default.      |
+| `logger`                | `object`  | `console`   | Custom `debug`, `info`, `warn` and `error` functions.                         |
+| `writeChunkSize`        | `number`  | `512`       | USB OUT payload chunk size. Use `512` for the widest device compatibility.    |
+| `sendZeroLengthPacket`  | `boolean` | `false`     | Send a zero-length packet when a data phase ends on a packet boundary.        |
 
 An invalid limit throws `RangeError`.
 

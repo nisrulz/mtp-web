@@ -506,6 +506,110 @@ test('read stops at the total transfer deadline', async () => {
   await assert.rejects(() => mtp.read(), /transfer deadline exceeded/);
 });
 
+for (const {
+  label,
+  transferDeadlineMs,
+  readTimeoutMs,
+  uploadDeadlineMs,
+  errorMessage,
+} of [
+  {
+    label: 'transfer deadline',
+    transferDeadlineMs: 25,
+    readTimeoutMs: 50,
+    uploadDeadlineMs: 75,
+    errorMessage: 'MTP transfer deadline exceeded.',
+  },
+  {
+    label: 'idle timeout',
+    transferDeadlineMs: 50,
+    readTimeoutMs: 25,
+    uploadDeadlineMs: 75,
+    errorMessage: 'Timed out waiting for data from the MTP device.',
+  },
+  {
+    label: 'upload deadline',
+    transferDeadlineMs: 50,
+    readTimeoutMs: 75,
+    uploadDeadlineMs: 25,
+    errorMessage: 'MTP upload deadline exceeded.',
+  },
+]) {
+  test(`a pending USB read stops at the shorter ${label}`, async t => {
+    const { mtp, device } = await openMtp(response(OK, 0), {
+      transferDeadlineMs,
+      readTimeoutMs,
+    });
+    const transfer = t.mock.method(
+      device,
+      'transferIn',
+      () => new Promise(() => {}),
+    );
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    const outcome = mtp
+      .read(now + transferDeadlineMs, now + uploadDeadlineMs)
+      .catch(error => error);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(transfer.mock.callCount(), 1);
+    t.mock.timers.tick(24);
+    const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+    assert.equal(await Promise.race([outcome, nextTurn()]), undefined);
+
+    t.mock.timers.tick(1);
+    const result = await Promise.race([outcome, nextTurn()]);
+    assert.equal(result?.message, errorMessage);
+    assert.deepEqual(device.clearedHalt, {
+      direction: 'in',
+      endpointNumber: 1,
+    });
+    assert.equal(mtp.isTransportHealthy(), false);
+    await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+  });
+}
+
+for (const uploadDeadlineMs of [50, Infinity]) {
+  const context =
+    uploadDeadlineMs === Infinity ? 'a read' : 'an upload response';
+  test(`a late successful USB transfer exceeds the total deadline for ${context}`, async t => {
+    const { mtp, device } = await openMtp(response(OK, 0), {
+      transferDeadlineMs: 25,
+      readTimeoutMs: 50,
+    });
+    let completeRead;
+    t.mock.method(
+      device,
+      'transferIn',
+      () =>
+        new Promise(resolve => {
+          completeRead = resolve;
+        }),
+    );
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+
+    const outcome = mtp
+      .read(now + 25, now + uploadDeadlineMs)
+      .catch(error => error);
+    await new Promise(resolve => setImmediate(resolve));
+
+    // The USB completion can win the race before the timer callback runs.
+    now += 50;
+    completeRead({ status: 'ok', data: new DataView(eventPacket(1).buffer) });
+
+    const result = await outcome;
+    assert.equal(result.message, 'MTP transfer deadline exceeded.');
+    assert.deepEqual(device.clearedHalt, {
+      direction: 'in',
+      endpointNumber: 1,
+    });
+    assert.equal(mtp.isTransportHealthy(), false);
+  });
+}
+
 test('commands fail fast after the transport is out of sync', async () => {
   const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)), {
     transferDeadlineMs: 1,

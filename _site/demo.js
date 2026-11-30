@@ -158,6 +158,9 @@ const EVENT_CONNECTION_CHANGED =
 
 // Give up instead of hanging forever if the device stops answering.
 const DEFAULT_READ_TIMEOUT_MS = 30000;
+const READ_IDLE_TIMEOUT_MESSAGE =
+  'Timed out waiting for data from the MTP device.';
+const TRANSFER_DEADLINE_MESSAGE = 'MTP transfer deadline exceeded.';
 const DEFAULT_WRITE_TIMEOUT_MS = 30000;
 const DEFAULT_UPLOAD_SOURCE_TIMEOUT_MS = 30000;
 const DEFAULT_UPLOAD_DEADLINE_MS = 60 * 60 * 1000;
@@ -2271,17 +2274,22 @@ class Mtp extends EventTarget {
     }
 
     const emptyPacketWaitMs = 10;
+    const uploadLimitsRead = uploadDeadline <= deadline;
+    const readDeadline = Math.min(deadline, uploadDeadline);
+    const commandDeadline = uploadLimitsRead ? Infinity : deadline;
+    const activeUploadDeadline = uploadLimitsRead ? uploadDeadline : Infinity;
     let emptyPacketCount = 0;
 
     while (this._bufferedByteCount < requiredByteCount) {
-      if (Date.now() >= deadline) {
+      const remainingCommandTime = commandDeadline - Date.now();
+      if (remainingCommandTime <= 0) {
         this.transportHealthy = false;
         this._log('error', 'usb read deadline exceeded', {
           endpoint: this.usbconfig.inEPnum,
           wanted: requiredByteCount,
           buffered: this._bufferedByteCount,
         });
-        throw new Error('MTP transfer deadline exceeded.');
+        throw new Error(TRANSFER_DEADLINE_MESSAGE);
       }
 
       let result;
@@ -2292,10 +2300,15 @@ class Mtp extends EventTarget {
               this.usbconfig.inEPnum,
               this.usbconfig.inPacketSize,
             ),
-          this.readTimeoutMs,
-          'Timed out waiting for data from the MTP device.',
-          uploadDeadline,
+          Math.min(this.readTimeoutMs, remainingCommandTime),
+          remainingCommandTime <= this.readTimeoutMs
+            ? TRANSFER_DEADLINE_MESSAGE
+            : READ_IDLE_TIMEOUT_MESSAGE,
+          activeUploadDeadline,
         );
+        if (Date.now() >= commandDeadline) {
+          throw new Error(TRANSFER_DEADLINE_MESSAGE);
+        }
       } catch (error) {
         this.transportHealthy = false;
         this._log('error', 'usb read failed', {
@@ -2334,10 +2347,10 @@ class Mtp extends EventTarget {
       emptyPacketCount += 1;
       if (emptyPacketCount * emptyPacketWaitMs >= this.readTimeoutMs) {
         this.transportHealthy = false;
-        throw new Error('Timed out waiting for data from the MTP device.');
+        throw new Error(READ_IDLE_TIMEOUT_MESSAGE);
       }
       await delay(
-        Math.min(emptyPacketWaitMs, Math.max(0, uploadDeadline - Date.now())),
+        Math.min(emptyPacketWaitMs, Math.max(0, readDeadline - Date.now())),
       );
     }
   }
