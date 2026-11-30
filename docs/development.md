@@ -58,9 +58,9 @@ imports `mtp-web` and confirms that the browser entry does not resolve `usb`.
 
 Run `make fix` to format the files and apply automatic lint fixes.
 
-Run `make audit` to check the dependencies for known vulnerabilities. It needs
-network access. CI runs this check on pushes to `master`, pull requests and each
-Monday.
+Run `make audit` to check the dependencies for moderate or higher
+vulnerabilities. It needs network access. CI runs this check on pushes to
+`master`, pull requests and each Monday.
 
 The unit tests run on `node:test` and need no hardware. A fake device replays
 MTP containers. The tests cover the reader, the writer, the transaction checks

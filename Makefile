@@ -24,7 +24,7 @@ update: ## Update all dependencies
 check: _format-check _lint _typecheck _typecheck-types _demo-bundle-check _test ## Run formatting, lint, type and unit checks
 
 audit: ## Check dependencies for known vulnerabilities
-	$(YARN) npm audit --recursive --severity high
+	$(YARN) npm audit --recursive --severity moderate
 
 fix: ## Apply formatting and automatic lint fixes
 	$(NPX) prettier --write .
