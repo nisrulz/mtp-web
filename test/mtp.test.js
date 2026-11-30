@@ -1785,6 +1785,57 @@ test('a close failure uses the configured logger', async () => {
   );
 });
 
+test('close still closes USB when releasing the interface throws', async t => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1)]),
+  );
+  t.mock.method(device, 'releaseInterface', () => {
+    throw new Error('USB interface was already released');
+  });
+
+  await mtp.close();
+
+  assert.equal(device.opened, false);
+  assert.equal(mtp.state, 'closed');
+});
+
+test('a throwing log sink does not stop commands or USB cleanup', async () => {
+  const logger = {
+    debug() {
+      throw new Error('Log sink failed');
+    },
+  };
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      dataPacket(0x1004, 1, countU32Fixture([1])),
+      response(OK, 1),
+      response(OK, 2),
+    ]),
+    { logLevel: 'debug', logger },
+  );
+
+  assert.deepEqual(await mtp.getStorageIDs(), [1]);
+  await mtp.close();
+  assert.equal(device.opened, false);
+});
+
+test('a rejecting async log sink does not leave unhandled rejections', async () => {
+  const logger = {
+    async debug() {
+      throw new Error('Log sink failed');
+    },
+  };
+  const { mtp } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1)]),
+    { logLevel: 'debug', logger },
+  );
+  await mtp.close();
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(mtp.state, 'closed');
+});
+
 test('sendObjectPropertyList sends a property list data container', async () => {
   const stream = concatBytes([response(OK, 0), response(OK, 1)]);
   const device = new FakeDevice(stream);

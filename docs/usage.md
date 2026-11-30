@@ -399,6 +399,7 @@ console.log(mtp.getLogLevel());
 ```
 
 A custom logger can omit a level. The library then stays silent at that level.
+If a log function throws or rejects, the USB operation continues.
 Use `debug` to see USB writes, MTP commands and responses.
 
 ## TypeScript

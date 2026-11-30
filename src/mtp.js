@@ -141,7 +141,6 @@ const DATA_BLOCK = 2;
 const RESPONSE_BLOCK = 3;
 const EVENT_BLOCK = 4;
 const CONTAINER_HEADER_BYTES = 12;
-
 const MAX_EVENT_CONTAINER_BYTES = CONTAINER_HEADER_BYTES + 3 * 4;
 const EVENT_CONNECTION_CHANGED =
   'The MTP device connection changed while waiting for an event.';
@@ -2185,8 +2184,16 @@ export default class Mtp extends EventTarget {
       return;
     }
     const write = this.logger[level];
-    if (write) {
-      write(`[mtp-web] ${message}`, context);
+    if (!write) {
+      return;
+    }
+    try {
+      const result = write(`[mtp-web] ${message}`, context);
+      if (typeof result?.then === 'function') {
+        Promise.resolve(result).catch(() => {});
+      }
+    } catch {
+      // A logging failure must not interrupt a USB transaction.
     }
   }
 
@@ -4260,13 +4267,15 @@ export default class Mtp extends EventTarget {
       if (this.device?.opened) {
         if (this.usbconfig) {
           await withTimeout(
-            this.device.releaseInterface(this.usbconfig.interfaceNumber),
+            Promise.resolve().then(() =>
+              this.device.releaseInterface(this.usbconfig.interfaceNumber),
+            ),
             SETUP_TIMEOUT_MS,
             'Timed out while releasing the MTP interface.',
           ).catch(() => {});
         }
         await withTimeout(
-          this.device.close(),
+          Promise.resolve().then(() => this.device.close()),
           SETUP_TIMEOUT_MS,
           'Timed out while closing the MTP device.',
         ).catch(() => {});
