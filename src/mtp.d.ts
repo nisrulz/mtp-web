@@ -92,6 +92,8 @@ export interface MtpOptions {
   readTimeoutMs?: number;
   /** USB OUT write timeout in milliseconds. Defaults to 30000. */
   writeTimeoutMs?: number;
+  /** Upload source idle timeout in milliseconds. Defaults to 30000. */
+  uploadSourceTimeoutMs?: number;
   /** Total deadline for one command in milliseconds. */
   transferDeadlineMs?: number;
   /** Maximum consecutive event blocks before a command fails. */
@@ -276,11 +278,16 @@ export interface UploadOptions {
   size?: number;
   /** Called after each chunk with the total number of bytes sent. */
   onProgress?: (sent: number) => void;
-  /** Stops before the data phase starts. */
+  /** Stops the upload before or while it waits for the next source chunk. */
   signal?: AbortSignal;
   format?: number;
   dateCreated?: string;
   dateModified?: string;
+}
+
+export interface GetFileStreamOptions {
+  /** Bytes per partial read. Defaults to 1048576. */
+  chunkSize?: number;
 }
 
 export interface GetObjectPropertyListOptions {
@@ -527,6 +534,7 @@ export default class Mtp extends EventTarget {
   maxContainerLength: number;
   readTimeoutMs: number;
   writeTimeoutMs: number;
+  uploadSourceTimeoutMs: number;
   transferDeadlineMs: number;
   maxEventBlocks: number;
   logLevel: MtpLogLevel;
@@ -600,6 +608,10 @@ export default class Mtp extends EventTarget {
   deleteObject(objectHandle: number): Promise<Container>;
   getFileName(objectHandle: number): Promise<string>;
   getFile(objectHandle: number, fileName?: string): Promise<Uint8Array>;
+  getFileStream(
+    objectHandle: number,
+    options?: GetFileStreamOptions,
+  ): AsyncGenerator<Uint8Array>;
   getPartial(
     objectHandle: number,
     offset: number,

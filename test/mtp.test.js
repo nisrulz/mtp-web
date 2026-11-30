@@ -2671,6 +2671,58 @@ test('getPartialObject sends a 32-bit offset and returns the payload', async () 
   assert.deepEqual(commandParameters(device, 1), [9, 100, 3]);
 });
 
+test('getFileStream yields an object in bounded partial reads', async () => {
+  const info = encodeObjectInfo({ filename: 'clip.mp4', size: 5 });
+  const stream = concatBytes([
+    response(OK, 0),
+    dataPacket(0x1008, 1, info),
+    response(OK, 1),
+    dataPacket(0x101b, 2, Uint8Array.of(1, 2)),
+    response(OK, 2),
+    dataPacket(0x101b, 3, Uint8Array.of(3, 4)),
+    response(OK, 3),
+    dataPacket(0x101b, 4, Uint8Array.of(5)),
+    response(OK, 4),
+  ]);
+  const { mtp, device } = await openMtp(stream);
+  const chunks = [];
+
+  for await (const chunk of mtp.getFileStream(9, { chunkSize: 2 })) {
+    chunks.push(chunk);
+  }
+
+  assert.deepEqual(chunks, [
+    Uint8Array.of(1, 2),
+    Uint8Array.of(3, 4),
+    Uint8Array.of(5),
+  ]);
+  assert.deepEqual(
+    [1, 2, 3, 4].map(index => commandParameters(device, index)),
+    [[9], [9, 0, 2], [9, 2, 2], [9, 4, 1]],
+  );
+});
+
+test('getFileStream rejects a partial read that ends before the object size', async () => {
+  const info = encodeObjectInfo({ filename: 'clip.mp4', size: 3 });
+  const stream = concatBytes([
+    response(OK, 0),
+    dataPacket(0x1008, 1, info),
+    response(OK, 1),
+    dataPacket(0x101b, 2, Uint8Array.of(1)),
+    response(OK, 2),
+  ]);
+  const { mtp } = await openMtp(stream);
+  const chunks = [];
+  const download = async () => {
+    for await (const chunk of mtp.getFileStream(9, { chunkSize: 2 })) {
+      chunks.push(chunk);
+    }
+  };
+
+  await assert.rejects(download, /Object ended after 1 of 3 bytes/);
+  assert.deepEqual(chunks, [Uint8Array.of(1)]);
+});
+
 test('storage, protection and capture commands use the standard parameters', async () => {
   const { mtp, device } = await openMtp(
     concatBytes([
@@ -3286,6 +3338,157 @@ test('an aborted streaming upload marks the transport unhealthy', async () => {
       }),
     error => error.name === 'AbortError',
   );
+  assert.equal(mtp.transportHealthy, false);
+});
+
+test('uploadFile times out waiting for its source and poisons the transport', async t => {
+  const stream = concatBytes([
+    response(OK, 0),
+    response(OK, 1, [0x00010001, 0xffffffff, 77]),
+  ]);
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream), {
+    uploadSourceTimeoutMs: 25,
+  });
+  await mtp.ready;
+  await mtp.openSession();
+
+  const source = {
+    [Symbol.asyncIterator]() {
+      return {
+        next: () => new Promise(() => {}),
+        return: async () => ({ done: true }),
+      };
+    },
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const outcome = mtp
+    .uploadFile({
+      storageId: 0x00010001,
+      parentObjectHandle: 0xffffffff,
+      filename: 'stalled.bin',
+      data: source,
+      size: 1,
+    })
+    .then(
+      () => null,
+      error => error,
+    );
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(24);
+  const earlyOutcome = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.equal(earlyOutcome, null);
+  t.mock.timers.tick(1);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.ok(error instanceof Error);
+  assert.equal(
+    error.message,
+    'Timed out waiting for data from the upload source.',
+  );
+  assert.equal(mtp.transportHealthy, false);
+  await assert.rejects(() => mtp.getStorageIDs(), /transport is out of sync/);
+});
+
+test('uploadFile uses a 30000 ms default source timeout', async t => {
+  const stream = concatBytes([
+    response(OK, 0),
+    response(OK, 1, [0x00010001, 0xffffffff, 77]),
+  ]);
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream));
+  await mtp.ready;
+  await mtp.openSession();
+
+  const source = {
+    [Symbol.asyncIterator]() {
+      return { next: () => new Promise(() => {}) };
+    },
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+
+  const outcome = mtp
+    .uploadFile({
+      storageId: 0x00010001,
+      parentObjectHandle: 0xffffffff,
+      filename: 'stalled-default.bin',
+      data: source,
+      size: 1,
+    })
+    .then(
+      () => null,
+      error => error,
+    );
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(29999);
+  const earlyOutcome = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.equal(earlyOutcome, null);
+  t.mock.timers.tick(1);
+  const error = await Promise.race([
+    outcome,
+    new Promise(resolve => setImmediate(() => resolve(null))),
+  ]);
+
+  assert.ok(error instanceof Error);
+  assert.equal(
+    error.message,
+    'Timed out waiting for data from the upload source.',
+  );
+  assert.equal(mtp.transportHealthy, false);
+});
+
+test('uploadFile aborts while waiting for a source chunk', async () => {
+  const stream = concatBytes([
+    response(OK, 0),
+    response(OK, 1, [0x00010001, 0xffffffff, 77]),
+  ]);
+  const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream));
+  await mtp.ready;
+  await mtp.openSession();
+
+  const controller = new AbortController();
+  let nextCalled = false;
+  let returnCalled = false;
+  const source = {
+    [Symbol.asyncIterator]() {
+      return {
+        next: () => {
+          nextCalled = true;
+          return new Promise(() => {});
+        },
+        return: async () => {
+          returnCalled = true;
+          return { done: true };
+        },
+      };
+    },
+  };
+  const upload = mtp.uploadFile({
+    storageId: 0x00010001,
+    parentObjectHandle: 0xffffffff,
+    filename: 'aborted-source.bin',
+    data: source,
+    size: 1,
+    signal: controller.signal,
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(nextCalled, true);
+
+  controller.abort();
+  await assert.rejects(upload, error => error.name === 'AbortError');
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(returnCalled, true);
   assert.equal(mtp.transportHealthy, false);
 });
 

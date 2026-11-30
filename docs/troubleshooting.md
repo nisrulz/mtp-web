@@ -143,6 +143,12 @@ A streaming source must yield exactly `size` bytes. A short source throws before
 the final response and marks the transport unhealthy. Check the source length
 before you start the upload.
 
+The library waits up to `uploadSourceTimeoutMs` for each source chunk. The
+default is 30 seconds. Raise this option when the source pauses for longer. An
+abort signal also stops a pending wait. The library asks the source to stop, but
+it cannot cancel every async iterator. A timeout or abort after `SendObject`
+starts marks the transport unhealthy.
+
 ## An upload stalls after the last byte
 
 Some devices wait for the end of the USB transfer instead of the MTP container

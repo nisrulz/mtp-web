@@ -67,6 +67,40 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+function waitForUploadChunk(iterator, signal, timeoutMs) {
+  const pending = Promise.resolve().then(() => iterator.next());
+  let onAbort;
+  let result = pending;
+
+  if (signal) {
+    const aborted = new Promise((_, reject) => {
+      onAbort = () => reject(createAbortError());
+      signal.addEventListener('abort', onAbort, { once: true });
+      if (signal.aborted) {
+        onAbort();
+      }
+    });
+    result = Promise.race([pending, aborted]);
+  }
+
+  return withTimeout(
+    result,
+    timeoutMs,
+    'Timed out waiting for data from the upload source.',
+  )
+    .catch(error => {
+      Promise.resolve()
+        .then(() => iterator.return?.())
+        .catch(() => {});
+      throw error;
+    })
+    .finally(() => {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    });
+}
+
 const TYPE = [
   'undefined',
   'Command Block',
@@ -83,9 +117,11 @@ const EVENT_BLOCK = 4;
 // Give up instead of hanging forever if the device stops answering.
 const DEFAULT_READ_TIMEOUT_MS = 30000;
 const DEFAULT_WRITE_TIMEOUT_MS = 30000;
+const DEFAULT_UPLOAD_SOURCE_TIMEOUT_MS = 30000;
 const DEFAULT_TRANSFER_DEADLINE_MS = 300000;
 const DEFAULT_MAX_CONTAINER_LENGTH = 512 * 1024 * 1024;
 const DEFAULT_MAX_EVENT_BLOCKS = 100;
+const DEFAULT_DOWNLOAD_CHUNK_SIZE = 1024 * 1024;
 
 // Setup and write operations need their own bound. A read has the transfer
 // deadline, but opening, claiming or writing can hang without one.
@@ -823,6 +859,7 @@ export function encodeObjectInfo(info = {}) {
 /**
  * Decode an ObjectInfo dataset.
  * @param {ArrayBuffer|Uint8Array} input
+ * @returns {import('./mtp.d.ts').ObjectInfoData}
  */
 export function decodeObjectInfo(input) {
   const bytes = normalizeBytes(input);
@@ -840,6 +877,10 @@ export function decodeObjectInfo(input) {
     associationType: view.getUint16(42, true),
     associationDescription: view.getUint32(44, true),
     sequenceNumber: view.getUint32(48, true),
+    filename: '',
+    dateCreated: '',
+    dateModified: '',
+    keywords: '',
   };
 
   let offset = 52;
@@ -1517,6 +1558,7 @@ function createAbortError() {
  * @property {number} [maxContainerLength] Largest accepted inbound container.
  * @property {number} [readTimeoutMs] Idle read timeout.
  * @property {number} [writeTimeoutMs] USB OUT write timeout. Default 30000.
+ * @property {number} [uploadSourceTimeoutMs] Upload source idle timeout. Default 30000.
  * @property {number} [transferDeadlineMs] Total read deadline.
  * @property {number} [maxEventBlocks] Consecutive event blocks allowed.
  * @property {'silent'|'error'|'warn'|'info'|'debug'} [logLevel] Log threshold.
@@ -1524,6 +1566,11 @@ function createAbortError() {
  * @property {MtpLogger} [logger] Custom log sink.
  * @property {number} [writeChunkSize] USB OUT payload chunk size. Default 512.
  * @property {boolean} [sendZeroLengthPacket] End aligned data phases with a ZLP.
+ */
+
+/**
+ * @typedef {object} DownloadStreamOptions
+ * @property {number} [chunkSize] Bytes per partial read. Default 1048576.
  */
 
 /**
@@ -1568,6 +1615,11 @@ export default class Mtp extends EventTarget {
       settings.writeTimeoutMs,
       DEFAULT_WRITE_TIMEOUT_MS,
       'writeTimeoutMs',
+    );
+    this.uploadSourceTimeoutMs = positiveInteger(
+      settings.uploadSourceTimeoutMs,
+      DEFAULT_UPLOAD_SOURCE_TIMEOUT_MS,
+      'uploadSourceTimeoutMs',
     );
     this.transferDeadlineMs = positiveInteger(
       settings.transferDeadlineMs,
@@ -2570,7 +2622,11 @@ export default class Mtp extends EventTarget {
         throw createAbortError();
       }
 
-      const { value, done } = await iterator.next();
+      const { value, done } = await waitForUploadChunk(
+        iterator,
+        signal,
+        this.uploadSourceTimeoutMs,
+      );
       if (done) {
         break;
       }
@@ -3013,6 +3069,50 @@ export default class Mtp extends EventTarget {
   }
 
   /**
+   * Read one object as chunks with GetPartialObject.
+   * @param {number} objectHandle
+   * @param {DownloadStreamOptions} [options]
+   * @returns {AsyncGenerator<Uint8Array>}
+   */
+  async *getFileStream(objectHandle, options = {}) {
+    const handle = readUint32(objectHandle, 'objectHandle');
+    const settings = options ?? {};
+    const chunkSize = positiveInteger(
+      settings.chunkSize,
+      DEFAULT_DOWNLOAD_CHUNK_SIZE,
+      'chunkSize',
+    );
+    if (chunkSize > 0xffffffff || chunkSize + 12 > this.maxContainerLength) {
+      throw new RangeError(
+        `chunkSize must not exceed ${Math.min(0xffffffff, this.maxContainerLength - 12)} bytes.`,
+      );
+    }
+
+    const { size } = await this.getObjectInfo(handle);
+    let offset = 0;
+
+    while (offset < size) {
+      const requested = Math.min(chunkSize, size - offset);
+      const chunk = await this.getPartialObject(handle, offset, requested);
+      if (chunk.byteLength === 0) {
+        throw new Error(`Object ended after ${offset} of ${size} bytes.`);
+      }
+      if (chunk.byteLength > requested) {
+        throw new Error(
+          `The device returned ${chunk.byteLength} bytes for a ${requested}-byte partial read.`,
+        );
+      }
+
+      offset += chunk.byteLength;
+      yield chunk;
+
+      if (chunk.byteLength < requested && offset < size) {
+        throw new Error(`Object ended after ${offset} of ${size} bytes.`);
+      }
+    }
+  }
+
+  /**
    * List the storage IDs on the device.
    * @returns {Promise<number[]>}
    */
@@ -3171,7 +3271,7 @@ export default class Mtp extends EventTarget {
   /**
    * Read the ObjectInfo dataset for one object.
    * @param {number} objectHandle
-   * @returns {Promise<object>}
+   * @returns {Promise<import('./mtp.d.ts').ObjectInfo>}
    */
   async getObjectInfo(objectHandle) {
     const handle = readUint32(objectHandle, 'objectHandle');

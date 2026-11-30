@@ -22,17 +22,18 @@ const mtp = new Mtp(vendorId, productId, device, options);
 | `device`    | `USBDevice` | no                          | Skip discovery and use this device. `vendorId` and `productId` must then be `null` or absent. |
 | `options`   | `object`    | no                          | Resource limits. See the table below.                                                         |
 
-| Option                 | Type      | Default     | Description                                                                |
-| ---------------------- | --------- | ----------- | -------------------------------------------------------------------------- |
-| `maxContainerLength`   | `number`  | `536870912` | Largest accepted inbound container in bytes. The default is 512 MiB.       |
-| `readTimeoutMs`        | `number`  | `30000`     | Idle timeout for one USB read in milliseconds.                             |
-| `writeTimeoutMs`       | `number`  | `30000`     | Timeout for one USB OUT write in milliseconds.                             |
-| `transferDeadlineMs`   | `number`  | `300000`    | Total deadline for one command in milliseconds. The default is 5 minutes.  |
-| `maxEventBlocks`       | `number`  | `100`       | Maximum consecutive event blocks before the command fails.                 |
-| `logLevel`             | `string`  | `'silent'`  | `silent`, `error`, `warn`, `info` or `debug`. Logging is off by default.   |
-| `logger`               | `object`  | `console`   | Custom `debug`, `info`, `warn` and `error` functions.                      |
-| `writeChunkSize`       | `number`  | `512`       | USB OUT payload chunk size. Use `512` for the widest device compatibility. |
-| `sendZeroLengthPacket` | `boolean` | `false`     | Send a zero-length packet when a data phase ends on a packet boundary.     |
+| Option                  | Type      | Default     | Description                                                                |
+| ----------------------- | --------- | ----------- | -------------------------------------------------------------------------- |
+| `maxContainerLength`    | `number`  | `536870912` | Largest accepted inbound container in bytes. The default is 512 MiB.       |
+| `readTimeoutMs`         | `number`  | `30000`     | Idle timeout for one USB read in milliseconds.                             |
+| `writeTimeoutMs`        | `number`  | `30000`     | Timeout for one USB OUT write in milliseconds.                             |
+| `uploadSourceTimeoutMs` | `number`  | `30000`     | Idle timeout while an upload waits for its next source chunk.              |
+| `transferDeadlineMs`    | `number`  | `300000`    | Total deadline for one command in milliseconds. The default is 5 minutes.  |
+| `maxEventBlocks`        | `number`  | `100`       | Maximum consecutive event blocks before the command fails.                 |
+| `logLevel`              | `string`  | `'silent'`  | `silent`, `error`, `warn`, `info` or `debug`. Logging is off by default.   |
+| `logger`                | `object`  | `console`   | Custom `debug`, `info`, `warn` and `error` functions.                      |
+| `writeChunkSize`        | `number`  | `512`       | USB OUT payload chunk size. Use `512` for the widest device compatibility. |
+| `sendZeroLengthPacket`  | `boolean` | `false`     | Send a zero-length packet when a data phase ends on a packet boundary.     |
 
 An invalid limit throws `RangeError`.
 
@@ -243,7 +244,9 @@ then `name (3).ext`, up to 10 names. It returns the object handle. Call
 `getObjectInfo(handle)` to read the final file name.
 It checks `signal` between chunks and throws an `AbortError`. An upload cannot
 stop cleanly after the data phase starts. An abort at that point marks the
-transport unhealthy.
+transport unhealthy. The method waits up to `uploadSourceTimeoutMs` for each
+source chunk. The default is 30000 milliseconds. A timeout after `SendObject`
+starts also marks the transport unhealthy.
 
 Returns `Promise<number>`: the object handle of the new file. A device can omit
 the handle in the SendObjectInfo response. In this case, the method finds the
@@ -329,6 +332,16 @@ zero-length name.
 Returns `Promise<Uint8Array>`: the complete object. The method keeps the second
 argument for compatibility and does not use it.
 
+### `getFileStream(handle, options?)`
+
+Returns `AsyncGenerator<Uint8Array>`: the object in partial reads. The method
+reads ObjectInfo first to get the object size. It uses `GetPartialObject` and
+needs device support for that command. The default `chunkSize` is 1048576 bytes.
+The chunk size must fit within `maxContainerLength`.
+
+The method throws if a partial read ends before the ObjectInfo size. The MTP
+ObjectInfo size field is 32 bits.
+
 ### `close()`
 
 Closes the session, releases the interface and closes the device. It is safe to
@@ -410,28 +423,29 @@ The package includes `src/mtp.d.ts`. The declarations cover the class,
 constructor options, events, properties, methods and exported helpers. The
 public result and option types are:
 
-| Type                       | Shape                                                                                                                                                               |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DeviceInfo`               | The PTP DeviceInfo fields, for example `Manufacturer`, `Model` and `SerialNumber`.                                                                                  |
-| `PartialOrder`             | `'hiFirst'` or `'loFirst'`.                                                                                                                                         |
-| `PartialState`             | `'unknown'`, `'supported'` or `'unsupported'`.                                                                                                                      |
-| `UploadOptions`            | Upload fields, including `data`, `size`, `onProgress` and `signal`.                                                                                                 |
-| `UploadData`               | `Uint8Array`, `ArrayBuffer` or `AsyncIterable<Uint8Array>`.                                                                                                         |
-| `StorageInfo`              | The `getStorageInfo()` result.                                                                                                                                      |
-| `ObjectInfo`               | The `getObjectInfo()` result.                                                                                                                                       |
-| `PropListResult`           | The `getObjectPropertyList()` result with `count` and `elements`.                                                                                                   |
-| `PropertyForm`             | A property form: range, enumeration, date, array, string or `null`.                                                                                                 |
-| `DevicePropDesc`           | A device property descriptor.                                                                                                                                       |
-| `ObjectPropDesc`           | An object property descriptor.                                                                                                                                      |
-| `DevicePropertyResult`     | `getDeviceProperty()` returns `descriptor` and `value`.                                                                                                             |
-| `ObjectPropertyResult`     | `getObjectProperty()` returns `descriptor` and `value`.                                                                                                             |
-| `SetObjectPropertyOptions` | `datatype` and `format` for `setObjectProperty()`.                                                                                                                  |
-| `Container`                | A parsed MTP container.                                                                                                                                             |
-| `MtpLogLevel`              | `'silent'`, `'error'`, `'warn'`, `'info'` or `'debug'`.                                                                                                             |
-| `MtpLogger`                | Optional `debug`, `info`, `warn` and `error` functions.                                                                                                             |
-| `NavigatorLike`            | `userAgent` and `usb` shape accepted by `isSupported()`.                                                                                                            |
-| `MtpOptions`               | `maxContainerLength`, `readTimeoutMs`, `writeTimeoutMs`, `transferDeadlineMs`, `maxEventBlocks`, `logLevel`, `logger`, `writeChunkSize` and `sendZeroLengthPacket`. |
-| `UsbDevice`                | A minimal structural WebUSB device. A real `USBDevice` fits this type.                                                                                              |
-| `UsbTransport`             | `getDevices()` and `requestDevice()`. The `usb` shim fits this type.                                                                                                |
+| Type                       | Shape                                                                                                                                                                                        |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DeviceInfo`               | The PTP DeviceInfo fields, for example `Manufacturer`, `Model` and `SerialNumber`.                                                                                                           |
+| `PartialOrder`             | `'hiFirst'` or `'loFirst'`.                                                                                                                                                                  |
+| `PartialState`             | `'unknown'`, `'supported'` or `'unsupported'`.                                                                                                                                               |
+| `UploadOptions`            | Upload fields, including `data`, `size`, `onProgress` and `signal`.                                                                                                                          |
+| `UploadData`               | `Uint8Array`, `ArrayBuffer` or `AsyncIterable<Uint8Array>`.                                                                                                                                  |
+| `GetFileStreamOptions`     | `chunkSize` for each `GetPartialObject` request.                                                                                                                                             |
+| `StorageInfo`              | The `getStorageInfo()` result.                                                                                                                                                               |
+| `ObjectInfo`               | The `getObjectInfo()` result.                                                                                                                                                                |
+| `PropListResult`           | The `getObjectPropertyList()` result with `count` and `elements`.                                                                                                                            |
+| `PropertyForm`             | A property form: range, enumeration, date, array, string or `null`.                                                                                                                          |
+| `DevicePropDesc`           | A device property descriptor.                                                                                                                                                                |
+| `ObjectPropDesc`           | An object property descriptor.                                                                                                                                                               |
+| `DevicePropertyResult`     | `getDeviceProperty()` returns `descriptor` and `value`.                                                                                                                                      |
+| `ObjectPropertyResult`     | `getObjectProperty()` returns `descriptor` and `value`.                                                                                                                                      |
+| `SetObjectPropertyOptions` | `datatype` and `format` for `setObjectProperty()`.                                                                                                                                           |
+| `Container`                | A parsed MTP container.                                                                                                                                                                      |
+| `MtpLogLevel`              | `'silent'`, `'error'`, `'warn'`, `'info'` or `'debug'`.                                                                                                                                      |
+| `MtpLogger`                | Optional `debug`, `info`, `warn` and `error` functions.                                                                                                                                      |
+| `NavigatorLike`            | `userAgent` and `usb` shape accepted by `isSupported()`.                                                                                                                                     |
+| `MtpOptions`               | `maxContainerLength`, `readTimeoutMs`, `writeTimeoutMs`, `uploadSourceTimeoutMs`, `transferDeadlineMs`, `maxEventBlocks`, `logLevel`, `logger`, `writeChunkSize` and `sendZeroLengthPacket`. |
+| `UsbDevice`                | A minimal structural WebUSB device. A real `USBDevice` fits this type.                                                                                                                       |
+| `UsbTransport`             | `getDevices()` and `requestDevice()`. The `usb` shim fits this type.                                                                                                                         |
 
 The declarations need TypeScript 5 or newer and the `ES2022` and `DOM` libs.

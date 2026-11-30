@@ -3,10 +3,11 @@
 `mtp-web` reads, uploads, deletes, moves and copies objects (files and folders)
 on MTP devices. It does not provide a standalone rename command.
 
-The reader loads one complete object into memory as a `Uint8Array`. The writer
-accepts a whole buffer or an `AsyncIterable` of chunks. A whole-buffer upload
-needs that much free memory. A streaming upload needs the declared size and
-sends each chunk as it arrives.
+`getFile()` loads one complete object into memory as a `Uint8Array`.
+`getFileStream()` reads an object in chunks. The writer accepts a whole buffer
+or an `AsyncIterable` of chunks. A whole-buffer upload needs that much free
+memory. A streaming upload needs the declared size and sends each chunk as it
+arrives.
 
 ## Device trust
 
@@ -18,14 +19,16 @@ before you upload or delete data.
 
 The library limits the resources that a broken or hostile device can consume.
 The defaults are 512 MiB for one inbound container, 30 seconds for one idle
-read, 30 seconds for one USB OUT write, 5 minutes for one command and 100
-consecutive event blocks. Pass the limits to the constructor:
+read, 30 seconds for one USB OUT write, 30 seconds while an upload waits for its
+next source chunk, 5 minutes for one command and 100 consecutive event blocks.
+Pass the limits to the constructor:
 
 ```javascript
 const mtp = new Mtp(vendorId, productId, device, {
   maxContainerLength: 1024 * 1024 * 1024,
   readTimeoutMs: 30000,
   writeTimeoutMs: 30000,
+  uploadSourceTimeoutMs: 30000,
   transferDeadlineMs: 300000,
   maxEventBlocks: 100,
 });
@@ -33,8 +36,13 @@ const mtp = new Mtp(vendorId, productId, device, {
 
 Raise `maxContainerLength` for objects larger than 512 MiB. Raise
 `writeTimeoutMs` for a phone that pauses while it accepts upload data. Raise
+`uploadSourceTimeoutMs` when your source pauses between chunks. Raise
 `transferDeadlineMs` for slow transfers. Do not raise the limits for an
 untrusted device.
+
+`getFileStream()` needs device support for `GetPartialObject`. It reads the
+object size first. Its default chunk size is 1 MiB. Set `chunkSize` to use a
+different size. The chunk size must fit within `maxContainerLength`.
 
 ## Browser
 
@@ -83,6 +91,24 @@ button.addEventListener('click', async () => {
 
   await mtp.close();
 });
+```
+
+For a large object, write each returned chunk to a file instead of keeping the
+complete object in memory:
+
+```javascript
+const fileHandle = await showSaveFilePicker();
+const writable = await fileHandle.createWritable();
+
+try {
+  for await (const chunk of mtp.getFileStream(objectHandle)) {
+    await writable.write(chunk);
+  }
+  await writable.close();
+} catch (error) {
+  await writable.abort(error);
+  throw error;
+}
 ```
 
 If the page already has a `USBDevice` from `navigator.usb.getDevices()` or
