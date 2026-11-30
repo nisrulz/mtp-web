@@ -182,7 +182,8 @@ if (info.readOnly) {
 }
 ```
 
-Upload a file to the storage root. The root handle is `0xFFFFFFFF`.
+Upload a file to the storage root. The root handle is `0xFFFFFFFF`. The
+maximum file size for one upload is 4294967283 bytes (`0xfffffff3`).
 
 ```javascript
 const data = new Uint8Array(await file.arrayBuffer());

@@ -209,11 +209,12 @@ release the phone's endpoint. Call `resetUsbDevice()`, unplug the USB cable,
 reconnect the phone, then connect again. The demo shows these steps in its
 **Connection log** panel.
 
-## Upload fails for a file above 4 GiB
+## Upload exceeds the MTP container length
 
-The SendObjectInfo ObjectInfo size field is 32 bits. `uploadFile()` rejects a
-larger file before it sends data. Split the file, or use a tool that supports a
-64-bit object size.
+`uploadFile()` rejects a file larger than 4294967283 bytes (`0xfffffff3`)
+before sending metadata. The file and its 12-byte header must fit in the
+unsigned 32-bit container length. Split the file, or use a tool that supports
+large MTP uploads.
 
 ## Upload fails with `StoreReadOnly`
 

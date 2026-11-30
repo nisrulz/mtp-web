@@ -266,8 +266,9 @@ Uploads one object. The options are `storageId`, `parentObjectHandle`,
 `Uint8Array` chunks. The method derives the size from a byte buffer. An
 `AsyncIterable` needs an explicit `size`.
 
-The ObjectInfo size field is 32 bits. `uploadFile()` rejects a larger object
-before it sends data.
+The maximum object size is 4294967283 bytes (`0xfffffff3`). The object and its
+12-byte header must fit in the unsigned 32-bit container length.
+`uploadFile()` rejects larger objects before sending metadata.
 
 The method sends the data-container header and the first payload bytes in one
 USB transfer. It writes 512-byte OUT chunks by default. Set `writeChunkSize` to

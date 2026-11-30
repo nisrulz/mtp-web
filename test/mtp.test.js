@@ -4418,6 +4418,64 @@ test('uploadFile requires a size for an AsyncIterable', async () => {
   assert.equal(device.writes.length, 1);
 });
 
+test('uploadFile rejects an overflowing container length before sending metadata', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1, [1, 0xffffffff, 77])]),
+  );
+  let iterations = 0;
+  const source = {
+    async *[Symbol.asyncIterator]() {
+      iterations += 1;
+      yield Uint8Array.of(7);
+    },
+  };
+
+  await assert.rejects(
+    () =>
+      mtp.uploadFile({
+        storageId: 1,
+        parentObjectHandle: 0xffffffff,
+        filename: 'oversized.bin',
+        data: source,
+        size: 0xfffffff4,
+      }),
+    {
+      name: 'RangeError',
+      message: 'Upload size must be at most 4294967283 bytes.',
+    },
+  );
+  assert.equal(iterations, 0);
+  assert.equal(device.writes.length, 1);
+  assert.equal(mtp.transportHealthy, true);
+});
+
+test('uploadFile can encode the largest representable data container', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1, [1, 0xffffffff, 77])]),
+  );
+  async function* source() {
+    yield Uint8Array.of(7);
+  }
+
+  await assert.rejects(
+    () =>
+      mtp.uploadFile({
+        storageId: 1,
+        parentObjectHandle: 0xffffffff,
+        filename: 'largest.bin',
+        data: source(),
+        size: 0xfffffff3,
+      }),
+    /expected 4294967283 bytes/,
+  );
+  const { bytes } = device.writes.at(-1);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  assert.equal(view.getUint32(0, true), 0xffffffff);
+  assert.equal(view.getUint16(4, true), DATA_BLOCK);
+  assert.equal(view.getUint16(6, true), 0x100d);
+  assert.equal(view.getUint8(12), 7);
+});
+
 test('uploadFile honors an abort before the data phase', async () => {
   const stream = concatBytes([response(OK, 0)]);
   const device = new FakeDevice(stream);

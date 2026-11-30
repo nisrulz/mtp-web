@@ -145,6 +145,7 @@ const DATA_BLOCK = 2;
 const RESPONSE_BLOCK = 3;
 const EVENT_BLOCK = 4;
 const CONTAINER_HEADER_BYTES = 12;
+const MAX_UPLOAD_PAYLOAD_BYTES = 0xffffffff - CONTAINER_HEADER_BYTES;
 const MAX_EVENT_CONTAINER_BYTES = CONTAINER_HEADER_BYTES + 3 * 4;
 const EVENT_CONNECTION_CHANGED =
   'The MTP device connection changed while waiting for an event.';
@@ -4150,6 +4151,12 @@ class Mtp extends EventTarget {
     const parent = readUint32(parentObjectHandle, 'parentObjectHandle');
     const objectFormat = readUint16(format, 'format');
     const source = normalizeUploadSource(data, size);
+    if (source.size > MAX_UPLOAD_PAYLOAD_BYTES) {
+      throw new RangeError(
+        `Upload size must be at most ${MAX_UPLOAD_PAYLOAD_BYTES} bytes.`,
+      );
+    }
+
     this._log('debug', 'upload source ready', {
       size: source.size,
       streaming: Boolean(source.iterable),
