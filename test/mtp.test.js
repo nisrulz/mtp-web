@@ -1498,6 +1498,39 @@ test('uploadFile stops retrying duplicate names after 10 attempts', async () => 
   assert.equal(mtp.isTransportHealthy(), true);
 });
 
+test('uploadFile preserves the deadline error when a name retry runs out of time', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const uploadDeadlineMs = 25;
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(GENERAL_ERROR, 1)]),
+    {
+      uploadDeadlineMs,
+      logLevel: 'info',
+      logger: {
+        info(message) {
+          if (message.endsWith('upload name already exists; retrying')) {
+            now += uploadDeadlineMs;
+          }
+        },
+      },
+    },
+  );
+
+  await assert.rejects(
+    () =>
+      mtp.uploadFile({
+        storageId: 0x00010001,
+        parentObjectHandle: 0xffffffff,
+        filename: 'already-exists.bin',
+        data: Uint8Array.of(1),
+      }),
+    { message: 'MTP upload deadline exceeded.' },
+  );
+  assert.equal(device.writes.length, 3);
+  assert.equal(mtp.isTransportHealthy(), true);
+});
+
 test('uploadFile ends a packet-aligned data phase with a zero-length packet', async () => {
   const stream = concatBytes([
     response(OK, 0),

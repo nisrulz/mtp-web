@@ -1184,6 +1184,33 @@
 			elements
 		};
 	}
+	// src/protocol/response-error.js
+	/**
+	* @typedef {object} MtpResponse
+	* @property {string} code
+	* @property {number} codeValue
+	* @property {number} transactionID
+	* @property {number[]} [parameters]
+	*/
+	/** Error thrown when the device answers with a non-OK response code. */
+	var MtpResponseError = class extends Error {
+		/**
+		* @param {MtpResponse} response Parsed response container.
+		* @param {number} [operation] Operation code that caused the response.
+		*/
+		constructor(response, operation) {
+			const operationName = operation == null ? null : findName(CODE, operation);
+			const codeValue = Number(response.codeValue ?? 0);
+			const codeSuffix = Number.isFinite(codeValue) ? ` (0x${codeValue.toString(16).padStart(4, "0")})` : "";
+			const prefix = operationName ? `MTP command ${operationName} failed` : "MTP command failed";
+			super(`${prefix}: ${response.code ?? "Unknown response"}${codeSuffix}`);
+			this.name = "MtpResponseError";
+			this.code = response.code;
+			this.codeValue = response.codeValue;
+			this.transactionID = response.transactionID;
+			this.operation = operationName;
+		}
+	};
 	// src/transfers/data-out.js
 	/**
 	* @typedef {object} DataOutput
@@ -1296,6 +1323,255 @@
 		}, timeoutMs, "Timed out waiting for data from the upload source.", uploadDeadline).finally(() => {
 			if (onAbort) signal.removeEventListener("abort", onAbort);
 		});
+	}
+	// src/transfers/upload.js
+	/** @typedef {import('../protocol/response-error.js').MtpResponse} MtpResponse */
+	/** @typedef {import('../mtp.d.ts').UploadOptions} UploadOptions */
+	/**
+	* @typedef {import('./data-out.js').DataOutput & Pick<
+	*   import('../mtp-session.js').default,
+	*   'uploadDeadlineMs'|'transferDeadlineMs'|'transactionID'|'transportHealthy'|
+	*   'buildContainerPacket'|'_command'|'_executeDirect'|'_executeForDataDirect'|
+	*   '_getFileNameDirect'|'_log'|'_readResponse'
+	* >} UploadSession
+	*/
+	var MAX_UPLOAD_PAYLOAD_BYTES = 0xfffffff3;
+	var MAX_FILENAME_LENGTH = 255;
+	var MAX_UPLOAD_NAME_ATTEMPTS = 10;
+	function isAsyncIterable(value) {
+		return value != null && typeof value[Symbol.asyncIterator] === "function";
+	}
+	function readUploadSize(size) {
+		if (!Number.isInteger(size) || size < 0) throw new RangeError("size must be a non-negative integer.");
+		return size;
+	}
+	function normalizeUploadSource(data, size) {
+		if (isAsyncIterable(data)) {
+			if (size == null) throw new TypeError("size is required for an AsyncIterable upload.");
+			return {
+				size: readUploadSize(size),
+				iterable: data
+			};
+		}
+		const bytes = normalizeBytes(data);
+		const totalSize = size == null ? bytes.byteLength : readUploadSize(size);
+		if (totalSize !== bytes.byteLength) throw new RangeError("size must equal the data length.");
+		return {
+			size: totalSize,
+			bytes
+		};
+	}
+	function isGeneralError(error) {
+		return error instanceof MtpResponseError && error.codeValue === CODE.GENERAL_ERROR.value;
+	}
+	function splitFilename(filename) {
+		const dot = filename.lastIndexOf(".");
+		if (dot <= 0 || dot === filename.length - 1) return {
+			base: filename,
+			extension: ""
+		};
+		return {
+			base: filename.slice(0, dot),
+			extension: filename.slice(dot)
+		};
+	}
+	function numberedFilename(filename, number) {
+		const { base, extension } = splitFilename(filename);
+		const suffix = ` (${number})`;
+		const baseLength = Math.max(0, MAX_FILENAME_LENGTH - extension.length - suffix.length);
+		return `${base.slice(0, baseLength)}${suffix}${extension}`;
+	}
+	/**
+	* Run one upload with the command queue held by the caller.
+	* @param {UploadSession} session
+	* @param {UploadOptions} options
+	*/
+	async function uploadFile(session, options) {
+		session._log("info", "upload started", {
+			filename: options?.filename,
+			storageId: options?.storageId,
+			parentObjectHandle: options?.parentObjectHandle,
+			declaredSize: options?.size
+		});
+		try {
+			const { handle, filename: finalFilename } = await uploadFileDirect(session, options);
+			session._log("info", "upload complete", {
+				filename: finalFilename,
+				handle
+			});
+			return handle;
+		} catch (error) {
+			session._log("error", "upload failed", {
+				filename: options?.filename,
+				error
+			});
+			throw error;
+		}
+	}
+	/**
+	* @param {UploadSession} session
+	* @param {UploadOptions} options
+	*/
+	async function uploadFileDirect(session, options) {
+		const uploadDeadline = Date.now() + session.uploadDeadlineMs;
+		const { storageId, parentObjectHandle, filename, data, size, onProgress, signal, format = OBJECT_FORMAT.UNDEFINED, dateCreated, dateModified } = options;
+		if (typeof filename !== "string" || filename.length === 0) throw new TypeError("filename must be a non-empty string.");
+		const storage = readUint32(storageId, "storageId");
+		const parent = readUint32(parentObjectHandle, "parentObjectHandle");
+		const objectFormat = readUint16(format, "format");
+		const source = normalizeUploadSource(data, size);
+		if (source.size > MAX_UPLOAD_PAYLOAD_BYTES) throw new RangeError(`Upload size must be at most ${MAX_UPLOAD_PAYLOAD_BYTES} bytes.`);
+		session._log("debug", "upload source ready", {
+			size: source.size,
+			streaming: Boolean(source.iterable)
+		});
+		const { response, filename: uploadFilename } = await sendObjectInfoForUpload(session, {
+			storage,
+			parent,
+			format: objectFormat,
+			size: source.size,
+			filename,
+			dateCreated,
+			dateModified,
+			signal,
+			uploadDeadline
+		});
+		if (signal?.aborted) throw createAbortError();
+		await sendObject(session, source, {
+			signal,
+			onProgress,
+			uploadDeadline
+		});
+		const handle = response.parameters?.[2];
+		if (handle) return {
+			handle,
+			filename: uploadFilename
+		};
+		return {
+			handle: await findUploadedHandleByName(session, {
+				storageId: storage,
+				parentObjectHandle: parent,
+				filename: uploadFilename,
+				uploadDeadline
+			}),
+			filename: uploadFilename
+		};
+	}
+	/**
+	* Send SendObjectInfo. If the device rejects a duplicate name with
+	* GeneralError, retry as `name (2).ext`, `name (3).ext`, and so on.
+	* @param {UploadSession} session
+	* @param {object} options
+	* @param {number} options.storage
+	* @param {number} options.parent
+	* @param {number} options.format
+	* @param {number} options.size
+	* @param {string} options.filename
+	* @param {string} [options.dateCreated]
+	* @param {string} [options.dateModified]
+	* @param {AbortSignal} [options.signal]
+	* @param {number} options.uploadDeadline
+	* @returns {Promise<{response: MtpResponse, filename: string}>}
+	*/
+	async function sendObjectInfoForUpload(session, { storage, parent, format, size, filename, dateCreated, dateModified, signal, uploadDeadline }) {
+		let uploadFilename = filename;
+		for (let attempt = 1; attempt <= MAX_UPLOAD_NAME_ATTEMPTS; attempt += 1) {
+			if (signal?.aborted) throw createAbortError();
+			const info = encodeObjectInfo({
+				storageId: storage,
+				parent,
+				format,
+				size,
+				filename: uploadFilename,
+				dateCreated,
+				dateModified
+			});
+			try {
+				const { response } = await session._executeDirect(session._command(CODE.SEND_OBJECT_INFO, [storage, parent]), {
+					sendData: info,
+					uploadDeadline
+				});
+				return {
+					response,
+					filename: uploadFilename
+				};
+			} catch (error) {
+				if (!isGeneralError(error) || attempt === MAX_UPLOAD_NAME_ATTEMPTS) {
+					if (attempt === 1 || error instanceof UploadDeadlineError) throw error;
+					throw new Error(`Upload failed for "${filename}" after ${attempt} name attempts. The folder may already contain that name. ${error.message}`, { cause: error });
+				}
+				uploadFilename = numberedFilename(filename, attempt + 1);
+				session._log("info", "upload name already exists; retrying", {
+					filename: uploadFilename,
+					attempt: attempt + 1
+				});
+			}
+		}
+		throw new Error(`Upload failed for "${filename}".`);
+	}
+	/**
+	* @param {UploadSession} session
+	* @param {{size: number, bytes?: Uint8Array, iterable?: AsyncIterable<Uint8Array>}} source
+	* @param {import('./data-out.js').UploadStreamOptions} [options]
+	*/
+	async function sendObject(session, source, { signal, onProgress, uploadDeadline } = {}) {
+		const transactionID = session.transactionID;
+		session._log("debug", "command", {
+			code: CODE.SEND_OBJECT.name,
+			transactionID,
+			parameters: [],
+			expectsData: false,
+			sendDataBytes: source.size
+		});
+		let sent;
+		let iterator;
+		try {
+			uploadTimeLeft(uploadDeadline);
+			await session.write(session.buildContainerPacket(session._command(CODE.SEND_OBJECT)), uploadDeadline);
+			iterator = source.iterable?.[Symbol.asyncIterator]();
+			const container = {
+				code: CODE.SEND_OBJECT.value,
+				transactionID
+			};
+			const options = {
+				signal,
+				onProgress,
+				uploadDeadline
+			};
+			sent = source.bytes ? await writeDataContainer(session, container, source.bytes, options) : await writeDataContainerIterable(session, container, {
+				iterator,
+				size: source.size
+			}, options);
+		} catch (error) {
+			session.transportHealthy = false;
+			Promise.resolve().then(() => iterator?.return?.()).catch(() => {});
+			throw error;
+		}
+		if (sent !== source.size) {
+			session.transportHealthy = false;
+			throw new Error(`Upload ended after ${sent} bytes; expected ${source.size} bytes.`);
+		}
+		const response = await session._readResponse(transactionID, Date.now() + session.transferDeadlineMs, CODE.SEND_OBJECT.value, uploadDeadline);
+		session._log("debug", "response", {
+			code: response.code,
+			codeValue: response.codeValue,
+			transactionID: response.transactionID
+		});
+		if (response.codeValue !== CODE.OK.value) throw new MtpResponseError(response, CODE.SEND_OBJECT.value);
+		return response;
+	}
+	/**
+	* @param {UploadSession} session
+	* @param {{storageId: number, parentObjectHandle: number, filename: string, uploadDeadline: number}} options
+	*/
+	async function findUploadedHandleByName(session, { storageId, parentObjectHandle, filename, uploadDeadline }) {
+		const payload = await session._executeForDataDirect(CODE.GET_OBJECT_HANDLES, [
+			storageId,
+			0,
+			parentObjectHandle
+		], uploadDeadline);
+		for (const handle of decodeUint32List(payload)) if (await session._getFileNameDirect(handle, uploadDeadline) === filename) return handle;
+		throw new Error(`Uploaded object "${filename}" was not found in the parent folder.`);
 	}
 	// src/transport/interrupt-events.js
 	var EVENT_CONNECTION_CHANGED = "The MTP device connection changed while waiting for an event.";
@@ -1527,7 +1803,6 @@
 		const usb = navigatorLike.usb;
 		return Boolean(usb && typeof usb.requestDevice === "function" && typeof usb.getDevices === "function");
 	}
-	var MAX_UPLOAD_PAYLOAD_BYTES = 0xfffffff3;
 	var DEFAULT_READ_TIMEOUT_MS = 3e4;
 	var READ_IDLE_TIMEOUT_MESSAGE = "Timed out waiting for data from the MTP device.";
 	var TRANSFER_DEADLINE_MESSAGE = "MTP transfer deadline exceeded.";
@@ -1577,29 +1852,6 @@
 		return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 	}
 	var DEFAULT_WRITE_CHUNK_SIZE = 512;
-	function isAsyncIterable(value) {
-		return value != null && typeof value[Symbol.asyncIterator] === "function";
-	}
-	function readUploadSize(size) {
-		if (!Number.isInteger(size) || size < 0) throw new RangeError("size must be a non-negative integer.");
-		return size;
-	}
-	function normalizeUploadSource(data, size) {
-		if (isAsyncIterable(data)) {
-			if (size == null) throw new TypeError("size is required for an AsyncIterable upload.");
-			return {
-				size: readUploadSize(size),
-				iterable: data
-			};
-		}
-		const bytes = normalizeBytes(data);
-		const totalSize = size == null ? bytes.byteLength : readUploadSize(size);
-		if (totalSize !== bytes.byteLength) throw new RangeError("size must equal the data length.");
-		return {
-			size: totalSize,
-			bytes
-		};
-	}
 	function positiveInteger(value, fallback, name) {
 		if (value == null) return fallback;
 		if (!Number.isInteger(value) || value < 1) throw new RangeError(`${name} must be a positive integer.`);
@@ -1621,60 +1873,12 @@
 			length
 		];
 	}
-	/**
-	* @typedef {object} MtpResponse
-	* @property {string} code
-	* @property {number} codeValue
-	* @property {number} transactionID
-	* @property {number[]} [parameters]
-	*/
-	/** Error thrown when the device answers with a non-OK response code. */
-	var MtpResponseError = class extends Error {
-		/**
-		* @param {MtpResponse} response Parsed response container.
-		* @param {number} [operation] Operation code that caused the response.
-		*/
-		constructor(response, operation) {
-			const operationName = operation == null ? null : findName(CODE, operation);
-			const codeValue = Number(response.codeValue ?? 0);
-			const codeSuffix = Number.isFinite(codeValue) ? ` (0x${codeValue.toString(16).padStart(4, "0")})` : "";
-			const prefix = operationName ? `MTP command ${operationName} failed` : "MTP command failed";
-			super(`${prefix}: ${response.code ?? "Unknown response"}${codeSuffix}`);
-			this.name = "MtpResponseError";
-			this.code = response.code;
-			this.codeValue = response.codeValue;
-			this.transactionID = response.transactionID;
-			this.operation = operationName;
-		}
-	};
 	function isPartialOrderError(error) {
 		return error instanceof MtpResponseError && (error.codeValue === CODE.PARAMETER_NOT_SUPPORTED.value || error.codeValue === CODE.INVALID_PARAMETER.value);
 	}
-	function isGeneralError(error) {
-		return error instanceof MtpResponseError && error.codeValue === CODE.GENERAL_ERROR.value;
-	}
-	var MAX_FILENAME_LENGTH = 255;
-	var MAX_UPLOAD_NAME_ATTEMPTS = 10;
 	var ASSOCIATION_TYPE_GENERIC_FOLDER = 1;
 	function validateObjectName(name) {
 		if (typeof name !== "string" || name.length === 0 || name === "." || name === ".." || name.includes("/") || name.includes("\\") || name.includes("\0")) throw new TypeError("name must be a single non-empty file or folder name.");
-	}
-	function splitFilename(filename) {
-		const dot = filename.lastIndexOf(".");
-		if (dot <= 0 || dot === filename.length - 1) return {
-			base: filename,
-			extension: ""
-		};
-		return {
-			base: filename.slice(0, dot),
-			extension: filename.slice(dot)
-		};
-	}
-	function numberedFilename(filename, number) {
-		const { base, extension } = splitFilename(filename);
-		const suffix = ` (${number})`;
-		const baseLength = Math.max(0, MAX_FILENAME_LENGTH - extension.length - suffix.length);
-		return `${base.slice(0, baseLength)}${suffix}${extension}`;
 	}
 	/** @typedef {import('./protocol/properties.js').DevicePropDesc} DevicePropDesc */
 	/** @typedef {import('./protocol/properties.js').ObjectPropDesc} ObjectPropDesc */
@@ -1704,7 +1908,6 @@
 	* @typedef {object} DownloadStreamOptions
 	* @property {number} [chunkSize] Bytes per partial read. Default 1048576.
 	*/
-	/** @typedef {import('./transfers/data-out.js').UploadStreamOptions} UploadStreamOptions */
 	var Mtp = class extends EventTarget {
 		#interruptEvents = new InterruptEvents({
 			transferIn: (endpointNumber, byteLength) => this.device.transferIn(endpointNumber, byteLength),
@@ -2911,178 +3114,7 @@
 		* @returns {Promise<number>} The object handle of the new file.
 		*/
 		async uploadFile(options) {
-			return this._enqueue(async () => {
-				this._log("info", "upload started", {
-					filename: options?.filename,
-					storageId: options?.storageId,
-					parentObjectHandle: options?.parentObjectHandle,
-					declaredSize: options?.size
-				});
-				try {
-					const { handle, filename: finalFilename } = await this._uploadFileDirect(options);
-					this._log("info", "upload complete", {
-						filename: finalFilename,
-						handle
-					});
-					return handle;
-				} catch (error) {
-					this._log("error", "upload failed", {
-						filename: options?.filename,
-						error
-					});
-					throw error;
-				}
-			});
-		}
-		async _uploadFileDirect(options) {
-			const uploadDeadline = Date.now() + this.uploadDeadlineMs;
-			const { storageId, parentObjectHandle, filename, data, size, onProgress, signal, format = OBJECT_FORMAT.UNDEFINED, dateCreated, dateModified } = options;
-			if (typeof filename !== "string" || filename.length === 0) throw new TypeError("filename must be a non-empty string.");
-			const storage = readUint32(storageId, "storageId");
-			const parent = readUint32(parentObjectHandle, "parentObjectHandle");
-			const objectFormat = readUint16(format, "format");
-			const source = normalizeUploadSource(data, size);
-			if (source.size > MAX_UPLOAD_PAYLOAD_BYTES) throw new RangeError(`Upload size must be at most ${MAX_UPLOAD_PAYLOAD_BYTES} bytes.`);
-			this._log("debug", "upload source ready", {
-				size: source.size,
-				streaming: Boolean(source.iterable)
-			});
-			const { response, filename: uploadFilename } = await this._sendObjectInfoForUpload({
-				storage,
-				parent,
-				format: objectFormat,
-				size: source.size,
-				filename,
-				dateCreated,
-				dateModified,
-				signal,
-				uploadDeadline
-			});
-			if (signal?.aborted) throw createAbortError();
-			await this._sendObject(source, {
-				signal,
-				onProgress,
-				uploadDeadline
-			});
-			const handle = response.parameters?.[2];
-			if (handle) return {
-				handle,
-				filename: uploadFilename
-			};
-			return {
-				handle: await this._findHandleByNameDirect(storage, parent, uploadFilename, uploadDeadline),
-				filename: uploadFilename
-			};
-		}
-		/**
-		* Send SendObjectInfo. If the device rejects a duplicate name with
-		* GeneralError, retry as `name (2).ext`, `name (3).ext`, and so on.
-		* @param {object} options
-		* @param {number} options.storage
-		* @param {number} options.parent
-		* @param {number} options.format
-		* @param {number} options.size
-		* @param {string} options.filename
-		* @param {string} [options.dateCreated]
-		* @param {string} [options.dateModified]
-		* @param {AbortSignal} [options.signal]
-		* @param {number} options.uploadDeadline
-		* @returns {Promise<{response: MtpResponse, filename: string}>}
-		*/
-		async _sendObjectInfoForUpload({ storage, parent, format, size, filename, dateCreated, dateModified, signal, uploadDeadline }) {
-			let uploadFilename = filename;
-			for (let attempt = 1; attempt <= MAX_UPLOAD_NAME_ATTEMPTS; attempt += 1) {
-				if (signal?.aborted) throw createAbortError();
-				const info = encodeObjectInfo({
-					storageId: storage,
-					parent,
-					format,
-					size,
-					filename: uploadFilename,
-					dateCreated,
-					dateModified
-				});
-				try {
-					const { response } = await this._executeDirect(this._command(CODE.SEND_OBJECT_INFO, [storage, parent]), {
-						sendData: info,
-						uploadDeadline
-					});
-					return {
-						response,
-						filename: uploadFilename
-					};
-				} catch (error) {
-					if (!isGeneralError(error) || attempt === MAX_UPLOAD_NAME_ATTEMPTS) {
-						if (attempt === 1 || error instanceof UploadDeadlineError) throw error;
-						throw new Error(`Upload failed for "${filename}" after ${attempt} name attempts. The folder may already contain that name. ${error.message}`, { cause: error });
-					}
-					uploadFilename = numberedFilename(filename, attempt + 1);
-					this._log("info", "upload name already exists; retrying", {
-						filename: uploadFilename,
-						attempt: attempt + 1
-					});
-				}
-			}
-			throw new Error(`Upload failed for "${filename}".`);
-		}
-		/**
-		* @param {{size: number, bytes?: Uint8Array, iterable?: AsyncIterable<Uint8Array>}} source
-		* @param {UploadStreamOptions} [options]
-		*/
-		async _sendObject(source, { signal, onProgress, uploadDeadline } = {}) {
-			const transactionID = this.transactionID;
-			this._log("debug", "command", {
-				code: CODE.SEND_OBJECT.name,
-				transactionID,
-				parameters: [],
-				expectsData: false,
-				sendDataBytes: source.size
-			});
-			let sent;
-			let iterator;
-			try {
-				uploadTimeLeft(uploadDeadline);
-				await this.write(this.buildContainerPacket(this._command(CODE.SEND_OBJECT)), uploadDeadline);
-				iterator = source.iterable?.[Symbol.asyncIterator]();
-				const container = {
-					code: CODE.SEND_OBJECT.value,
-					transactionID
-				};
-				const options = {
-					signal,
-					onProgress,
-					uploadDeadline
-				};
-				sent = source.bytes ? await writeDataContainer(this, container, source.bytes, options) : await writeDataContainerIterable(this, container, {
-					iterator,
-					size: source.size
-				}, options);
-			} catch (error) {
-				this.transportHealthy = false;
-				Promise.resolve().then(() => iterator?.return?.()).catch(() => {});
-				throw error;
-			}
-			if (sent !== source.size) {
-				this.transportHealthy = false;
-				throw new Error(`Upload ended after ${sent} bytes; expected ${source.size} bytes.`);
-			}
-			const response = await this._readResponse(transactionID, Date.now() + this.transferDeadlineMs, CODE.SEND_OBJECT.value, uploadDeadline);
-			this._log("debug", "response", {
-				code: response.code,
-				codeValue: response.codeValue,
-				transactionID: response.transactionID
-			});
-			if (response.codeValue !== CODE.OK.value) throw new MtpResponseError(response, CODE.SEND_OBJECT.value);
-			return response;
-		}
-		async _findHandleByNameDirect(storageId, parentObjectHandle, filename, uploadDeadline) {
-			const payload = await this._executeForDataDirect(CODE.GET_OBJECT_HANDLES, [
-				storageId,
-				0,
-				parentObjectHandle
-			], uploadDeadline);
-			for (const handle of decodeUint32List(payload)) if (await this._getFileNameDirect(handle, uploadDeadline) === filename) return handle;
-			throw new Error(`Uploaded object "${filename}" was not found in the parent folder.`);
+			return this._enqueue(() => uploadFile(this, options));
 		}
 		close() {
 			if (this._closePromise) return this._closePromise;

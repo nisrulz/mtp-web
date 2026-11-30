@@ -28,4 +28,4 @@ export {
   decodePropertyValueData,
   encodeObjectPropList,
 } from './protocol/properties.js';
-export { MtpResponseError } from './mtp-session.js';
+export { MtpResponseError } from './protocol/response-error.js';

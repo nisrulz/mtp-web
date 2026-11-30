@@ -13,11 +13,13 @@ src/protocol/codes.js              operation, response, event and property codes
 src/protocol/containers.js         container headers and packets
 src/protocol/datasets.js           device, storage and object information
 src/protocol/properties.js         property values, descriptors and lists
+src/protocol/response-error.js     error for a non-OK MTP response
 src/internal/timeouts.js           timers, upload deadlines and abort errors
 src/transport/usb-interfaces.js    USB configuration and interface selection
 src/transport/interrupt-events.js  pending interrupt reads and event waits
 src/transport/receive-buffer.js    USB input bytes across container boundaries
 src/transfers/data-out.js          outbound data headers and payload chunks
+src/transfers/upload.js            upload metadata, data and handle lookup
 test/mtp.test.js                   unit tests with a fake USB device
 test/usb.test.js                   dependency contract tests for usb
 test/browser.test.js               browser entry and Vite build tests
@@ -41,8 +43,8 @@ tsconfig.types.json                TypeScript fixture options
 ```
 
 Add protocol codes and data codecs in `src/protocol/`. Find USB interface
-selection and receive state in `src/transport/`. Find outbound framing in
-`src/transfers/`. Keep direct USB I/O, session state and
+selection and receive state in `src/transport/`. Find outbound framing and the
+upload workflow in `src/transfers/`. Keep direct USB I/O, session state and
 command sequencing in `src/mtp-session.js`. Export public helpers from
 `src/mtp.js`.
 

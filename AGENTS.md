@@ -20,7 +20,7 @@ runtime dependency. Do not add analytics, telemetry or tracking code.
 | `src/mtp-session.js`          | MTP session, command queue and direct USB I/O                                               |
 | `src/protocol/`               | Protocol codes, container framing, strings, lists, information datasets and property codecs |
 | `src/transport/`              | USB interface selection, receive buffer and interrupt event reads                           |
-| `src/transfers/`              | Outbound data containers and chunking                                                       |
+| `src/transfers/`              | Outbound data containers, chunking and the upload workflow                                  |
 | `src/internal/timeouts.js`    | Timers, upload deadlines and abort errors                                                   |
 | `test/mtp.test.js`            | Unit tests. `FakeDevice` replays containers and records writes                              |
 | `test/usb.test.js`            | Dependency contract tests for the `usb` package                                             |
