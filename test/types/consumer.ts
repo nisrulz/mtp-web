@@ -13,6 +13,7 @@ import Mtp, {
   isSupported,
   setUsbTransport,
   type Container,
+  type CreateFolderOptions,
   type DeviceInfo,
   type DevicePropDesc,
   type DevicePropertyResult,
@@ -137,6 +138,12 @@ async function exercise(): Promise<void> {
     format: OBJECT_FORMAT.UNDEFINED,
   };
   const uploadHandle: number = await mtp.uploadFile(upload);
+  const folderOptions: CreateFolderOptions = {
+    storageId: storage.storageId,
+    name: 'New folder',
+  };
+  const folderHandle: number = await mtp.createFolder(folderOptions);
+  const renamed: Container = await mtp.renameObject(folderHandle, 'Photos');
 
   const sentProperties: Container = await mtp.sendObjectPropertyList(
     storage.storageId,
@@ -239,6 +246,7 @@ async function exercise(): Promise<void> {
     order,
     partialState,
     thumbnail,
+    renamed,
     sentProperties,
     deleted,
     supported,

@@ -271,6 +271,14 @@ export interface MtpLogger {
 
 export type UploadData = Uint8Array | ArrayBuffer | AsyncIterable<Uint8Array>;
 
+/** Options for creating an empty folder. */
+export interface CreateFolderOptions {
+  storageId: number;
+  /** Folder handle. Defaults to `0xFFFFFFFF` for the storage root. */
+  parentObjectHandle?: number;
+  name: string;
+}
+
 export interface UploadOptions {
   storageId: number;
   /** Folder handle, `0xFFFFFFFF` for the storage root. */
@@ -609,6 +617,8 @@ export default class Mtp extends EventTarget {
     size?: number | bigint,
   ): Promise<Container>;
   uploadFile(options: UploadOptions): Promise<number>;
+  createFolder(options: CreateFolderOptions): Promise<number>;
+  renameObject(objectHandle: number, name: string): Promise<Container>;
   deleteObject(objectHandle: number): Promise<Container>;
   getFileName(objectHandle: number): Promise<string>;
   getFile(objectHandle: number, fileName?: string): Promise<Uint8Array>;

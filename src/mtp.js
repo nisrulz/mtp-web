@@ -1567,6 +1567,21 @@ function isGeneralError(error) {
 
 const MAX_FILENAME_LENGTH = 255;
 const MAX_UPLOAD_NAME_ATTEMPTS = 10;
+const ASSOCIATION_TYPE_GENERIC_FOLDER = 0x0001;
+
+function validateObjectName(name) {
+  if (
+    typeof name !== 'string' ||
+    name.length === 0 ||
+    name === '.' ||
+    name === '..' ||
+    name.includes('/') ||
+    name.includes('\\') ||
+    name.includes('\0')
+  ) {
+    throw new TypeError('name must be a single non-empty file or folder name.');
+  }
+}
 
 function splitFilename(filename) {
   const dot = filename.lastIndexOf('.');
@@ -3426,6 +3441,52 @@ export default class Mtp extends EventTarget {
     const payload = await this._executeForData(CODE.GET_OBJECT_INFO, [handle]);
 
     return { handle, ...decodeObjectInfo(payload) };
+  }
+
+  /**
+   * Create an empty folder and return its assigned handle.
+   * @param {import('./mtp.d.ts').CreateFolderOptions} options
+   * @returns {Promise<number>}
+   */
+  async createFolder({ storageId, parentObjectHandle = 0xffffffff, name }) {
+    validateObjectName(name);
+    const storage = readUint32(storageId, 'storageId');
+    const parent = readUint32(parentObjectHandle, 'parentObjectHandle');
+    const info = encodeObjectInfo({
+      storageId: storage,
+      parent,
+      filename: name,
+      format: OBJECT_FORMAT.ASSOCIATION,
+      associationType: ASSOCIATION_TYPE_GENERIC_FOLDER,
+    });
+    const response = await this._executeForResponse(
+      CODE.SEND_OBJECT_INFO,
+      [storage, parent],
+      { sendData: info },
+    );
+
+    const handle = response.parameters?.[2];
+    if (!handle || handle === 0xffffffff) {
+      throw new Error(
+        'The MTP device did not return a folder handle. The folder may have been created.',
+      );
+    }
+    return handle;
+  }
+
+  /**
+   * Rename an object through its ObjectFileName property.
+   * @param {number} objectHandle
+   * @param {string} name
+   */
+  async renameObject(objectHandle, name) {
+    validateObjectName(name);
+    return this.setObjectPropValue(
+      objectHandle,
+      OBJECT_PROPERTY.FILE_NAME,
+      name,
+      MTP_DATATYPE.STRING,
+    );
   }
 
   /**

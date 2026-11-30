@@ -214,6 +214,25 @@ replaces the list and returns the response container.
 `copyObject(objectHandle, storageId, parentObjectHandle?)` copies one object.
 Both return the response container. Pass `0` for the storage root parent.
 
+### `createFolder({ storageId, parentObjectHandle?, name })`
+
+Creates an empty folder. The default `parentObjectHandle` is `0xffffffff`
+for the storage root. Returns `Promise<number>` with the new folder handle.
+The method sends `SendObjectInfo` with format `0x3001` and association type
+`0x0001`. An OK response completes the folder creation.
+
+If the response omits the new handle, the method throws. Check the target
+folder before you try again.
+
+### `renameObject(objectHandle, name)`
+
+Sets the `ObjectFileName` property (`0xDC07`) on a file or folder. Returns
+`Promise<Container>` with the device response. The device must allow a write
+to the property.
+
+For both methods, pass a name with 1 to 254 UTF-16 code units. A name must
+contain no slash, backslash or NUL. A name cannot be `.` or `..`.
+
 ### `sendObjectPropertyList(storageId, parentObjectHandle, format, entries, size?)`
 
 Writes metadata for a new object. Use it before or instead of `uploadFile()`.
@@ -444,6 +463,7 @@ public result and option types are:
 | `UploadOptions`            | Upload fields, including `data`, `size`, `onProgress` and `signal`.                                                                                                                                              |
 | `UploadData`               | `Uint8Array`, `ArrayBuffer` or `AsyncIterable<Uint8Array>`.                                                                                                                                                      |
 | `GetFileStreamOptions`     | `chunkSize` for each partial read.                                                                                                                                                                               |
+| `CreateFolderOptions`      | Storage ID, optional parent handle and folder name.                                                                                                                                                              |
 | `StorageInfo`              | The `getStorageInfo()` result.                                                                                                                                                                                   |
 | `ObjectInfo`               | The `getObjectInfo()` result.                                                                                                                                                                                    |
 | `PropListResult`           | The `getObjectPropertyList()` result with `count` and `elements`.                                                                                                                                                |

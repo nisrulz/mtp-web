@@ -1039,6 +1039,108 @@ test('getObjectInfo decodes the ObjectInfo dataset', async () => {
   assert.equal(command.getUint32(12, true), 55);
 });
 
+test('createFolder sends only a zero-size generic folder dataset', async () => {
+  const storageId = 0x00010001;
+  const name = 'New folder';
+  for (const parentObjectHandle of [undefined, 55]) {
+    const parent = parentObjectHandle ?? 0xffffffff;
+    const { mtp, device } = await openMtp(
+      concatBytes([response(OK, 0), response(OK, 1, [storageId, parent, 77])]),
+    );
+
+    const handle = await mtp.createFolder({
+      storageId,
+      parentObjectHandle,
+      name,
+    });
+
+    assert.equal(handle, 77);
+    assert.equal(device.writes.length, 3);
+    assert.deepEqual(commandParameters(device, 1), [storageId, parent]);
+    assert.equal(
+      new DataView(device.writes[1].bytes.buffer).getUint16(6, true),
+      0x100c,
+    );
+    const objectInfo = new Uint8Array(52);
+    const view = new DataView(objectInfo.buffer);
+    view.setUint32(0, storageId, true);
+    view.setUint16(4, 0x3001, true);
+    view.setUint32(38, parent, true);
+    view.setUint16(42, 0x0001, true);
+    const dataset = concatBytes([
+      objectInfo,
+      encodeStringFixture(name),
+      new Uint8Array(3),
+    ]);
+    assert.deepEqual(device.writes[2].bytes, dataPacket(0x100c, 1, dataset));
+  }
+});
+
+test('createFolder reports an omitted handle without repeating the write', async () => {
+  const storageId = 0x00010001;
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1, [storageId, 0xffffffff])]),
+  );
+
+  await assert.rejects(
+    mtp.createFolder({ storageId, name: 'New folder' }),
+    /did not return a folder handle/,
+  );
+  assert.equal(device.writes.length, 3);
+});
+
+test('renameObject writes the ObjectFileName string property', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(OK, 1)]),
+  );
+  const name = 'Photo.jpg';
+
+  const result = await mtp.renameObject(55, name);
+
+  assert.equal(result.code, 'OK');
+  assert.equal(device.writes.length, 3);
+  assert.deepEqual(commandParameters(device, 1), [55, 0xdc07]);
+  assert.equal(
+    new DataView(device.writes[1].bytes.buffer).getUint16(6, true),
+    0x9804,
+  );
+  assert.deepEqual(
+    device.writes[2].bytes,
+    dataPacket(0x9804, 1, encodeStringFixture(name)),
+  );
+});
+
+test('renameObject propagates a device refusal without repeating the write', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([response(OK, 0), response(0x200f, 1)]),
+  );
+
+  await assert.rejects(
+    mtp.renameObject(55, 'Photo.jpg'),
+    error => error instanceof MtpResponseError && error.code === 'AccessDenied',
+  );
+  assert.equal(device.writes.length, 3);
+});
+
+test('createFolder and renameObject reject invalid names before any command', async () => {
+  const { mtp, device } = await openMtp(response(OK, 0));
+
+  for (const name of ['', '.', '..', 'a/b', 'a\\b', 'a\0b']) {
+    await assert.rejects(
+      mtp.createFolder({ storageId: 0x00010001, name }),
+      /single non-empty/,
+    );
+    await assert.rejects(mtp.renameObject(55, name), /single non-empty/);
+  }
+  const name = 'x'.repeat(255);
+  await assert.rejects(
+    mtp.createFolder({ storageId: 0x00010001, name }),
+    RangeError,
+  );
+  await assert.rejects(mtp.renameObject(55, name), RangeError);
+  assert.equal(device.writes.length, 1);
+});
+
 test('deleteObject waits for the response phase only', async () => {
   const stream = concatBytes([response(OK, 0), response(OK, 1)]);
   const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream));

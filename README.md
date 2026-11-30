@@ -112,6 +112,9 @@ also handles duplicate file names. The
 [Usage guide](docs/usage.md) covers streaming, progress, abort, properties,
 move and copy, events, logging and recovery.
 
+Use `createFolder()` and `renameObject()` to organize files on an Android
+phone. See [folders and names](docs/usage.md#folders-and-names).
+
 ## Device trust
 
 `mtp-web` does not authenticate the device. Any device that matches the vendor

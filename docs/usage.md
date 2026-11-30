@@ -1,7 +1,7 @@
 # Usage
 
-`mtp-web` reads, uploads, deletes, moves and copies objects (files and folders)
-on MTP devices. It does not provide a standalone rename command.
+`mtp-web` reads, uploads, deletes, moves, copies and renames objects on MTP
+devices. An object is a file or a folder.
 
 `getFile()` loads one complete object into memory as a `Uint8Array`.
 `getFileStream()` reads an object in chunks. The writer accepts a whole buffer
@@ -266,6 +266,25 @@ const { value: battery } = await mtp.getDeviceProperty(0x5001);
 `getObjectPropsSupported(format)` lists the object properties for a format.
 `getObjectPropDesc()` and `getDevicePropDesc()` return the full descriptor.
 `setObjectPropertyList()` writes several values in one command.
+
+## Folders and names
+
+Call `createFolder()` to create an empty folder. Omit `parentObjectHandle` to
+create it at the storage root. Pass a folder handle to create a subfolder.
+Use the returned handle as the parent for an upload.
+
+```javascript
+const folderHandle = await mtp.createFolder({
+  storageId,
+  name: 'Media',
+});
+
+await mtp.renameObject(folderHandle, 'Shared Media');
+```
+
+Pass a single name to `createFolder()` or `renameObject()`. The device must
+allow writes to the target storage. The device must support the writable
+`ObjectFileName` property (`0xDC07`) to rename a file or folder.
 
 ## Move, copy and references
 
