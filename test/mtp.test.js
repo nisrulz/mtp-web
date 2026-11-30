@@ -511,25 +511,28 @@ test('the response phase caps consecutive event blocks', async () => {
   await assert.rejects(() => mtp.closeSession(), /Too many event blocks/);
 });
 
-test('a vendor-specific interface falls back with a warning', async () => {
+test('a vendor-specific interface warning uses the configured logger', async () => {
   const warnings = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => warnings.push(args.join(' '));
+  const logger = {
+    warn: (message, context) => warnings.push({ message, context }),
+  };
+  const mtp = new Mtp(
+    0x1234,
+    0x5678,
+    new VendorFakeDevice(concatBytes([response(OK, 0)])),
+    { logLevel: 'warn', logger },
+  );
 
-  try {
-    const mtp = new Mtp(
-      0x1234,
-      0x5678,
-      new VendorFakeDevice(concatBytes([response(OK, 0)])),
-    );
+  await mtp.ready;
 
-    await mtp.ready;
-
-    assert.equal(mtp.usbconfig.interfaceNumber, 3);
-    assert.match(warnings.join('\n'), /vendor-specific interface 3/);
-  } finally {
-    console.warn = originalWarn;
-  }
+  assert.equal(mtp.usbconfig.interfaceNumber, 3);
+  assert.ok(
+    warnings.some(
+      warning =>
+        warning.message.includes('vendor-specific interface') &&
+        warning.context?.interfaceNumber === 3,
+    ),
+  );
 });
 
 test('the ADB interface is never used as an MTP fallback', async () => {
@@ -1533,6 +1536,34 @@ test('close drains the session and runs only one time', async () => {
   assert.equal(mtp.state, 'closed');
   assert.equal(device.opened, false);
   assert.equal(closeEvents, 1);
+});
+
+test('a close failure uses the configured logger', async () => {
+  const warnings = [];
+  const logger = {
+    warn: (message, context) => warnings.push({ message, context }),
+  };
+  const mtp = new Mtp(
+    0x1234,
+    0x5678,
+    new FakeDevice(concatBytes([response(OK, 0)])),
+    { logLevel: 'warn', logger },
+  );
+  await mtp.ready;
+  await mtp.openSession();
+  mtp._closeSessionDirect = async () => {
+    throw new Error('close failed');
+  };
+
+  await mtp.close();
+
+  assert.ok(
+    warnings.some(
+      warning =>
+        warning.message.includes('error closing MTP session') &&
+        warning.context?.error.message === 'close failed',
+    ),
+  );
 });
 
 test('sendObjectPropertyList sends a property list data container', async () => {

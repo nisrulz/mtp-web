@@ -1988,11 +1988,9 @@ class Mtp extends EventTarget {
     }
 
     if (fallback.length > 0) {
-      console.warn(
-        'The device does not report the standard MTP interface. ' +
-          `Using vendor-specific interface ${fallback[0].interfaceNumber}. ` +
-          'Confirm that this is the correct device.',
-      );
+      this._log('warn', 'using vendor-specific interface', {
+        interfaceNumber: fallback[0].interfaceNumber,
+      });
       return fallback;
     }
 
@@ -3879,7 +3877,7 @@ class Mtp extends EventTarget {
       }
     } catch (error) {
       // The device may already be gone; closing it is still worth attempting.
-      console.warn('Error closing MTP session:', error.message);
+      this._log('warn', 'error closing MTP session', { error });
     }
 
     try {
