@@ -31,7 +31,7 @@ fix: ## Apply formatting and automatic lint fixes
 	$(NPX) eslint . --fix
 
 _test:
-	$(NODE) --test test/mtp.test.js test/usb.test.js test/browser.test.js
+	$(NODE) --test test/mtp.test.js test/usb.test.js test/browser.test.js test/detect-device.test.js
 
 _test-runtime-floor:
 	$(NODE) --test test/mtp.test.js test/usb.test.js
