@@ -214,11 +214,11 @@ make release VERSION=0.2.0
 ```
 
 The version must equal the version in `package.json` on the default branch. The
-script does not bump the version. `make release-dry-run` uses the version in
-`package.json` when you omit `VERSION`. The working tree must have no changes.
-The `npm` account must be authenticated. The script stops when a check fails,
-when the tag exists, when the version is not yet merged, or when the version is
-already published.
+script does not bump the version. `make release` and `make release-dry-run` use
+the version in `package.json` when you omit `VERSION`. The working tree must
+have no changes. The `npm` account must be authenticated. The script stops when
+a check fails, when the tag exists, when the version is not yet merged, or when
+the version is already published.
 
 A dry run does not run the checks. It does not change the repository. It does
 not publish the package.
