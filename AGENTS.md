@@ -28,6 +28,7 @@ runtime dependency. Do not add analytics, telemetry or tracking code.
 | `e2e/fixture.html`            | Test page for the E2E suite                                                                 |
 | `e2e/server.js`               | Local HTTP server for the E2E page                                                          |
 | `scripts/manual-test.js`      | Hardware smoke test                                                                         |
+| `scripts/e2e.js`              | Runs the E2E suite and stops the macOS Image Capture daemon                                 |
 | `scripts/build-demo.js`       | Builds the standalone demo bundle                                                           |
 | `_site/index.html`            | Browser demo: connect, list, download, upload, delete                                       |
 | `_site/script.js`             | Browser demo source logic                                                                   |

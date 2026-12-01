@@ -58,7 +58,7 @@ demo: ## Build the browser demo for local use or GitHub Pages
 	cp img/logo.svg _site/img/logo.svg
 
 e2e: ## Run browser tests against a physical device
-	$(NODE) --test e2e/device.test.js
+	$(NODE) scripts/e2e.js
 
 manual-test: ## Run the hardware smoke test
 	$(NODE) scripts/manual-test.js

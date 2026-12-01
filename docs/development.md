@@ -28,6 +28,7 @@ e2e/device.test.js                 physical-device WebUSB tests with Puppeteer
 e2e/fixture.html                   test page for the E2E suite
 e2e/server.js                      local HTTP server for the E2E page
 scripts/manual-test.js             hardware smoke test
+scripts/e2e.js                     E2E runner with the macOS USB guard
 scripts/build-demo.js              builds the standalone demo bundle
 scripts/release.sh                 releases a version and publishes it
 _site/index.html                   browser demo page
@@ -101,6 +102,11 @@ device and drives the browser demo code. It needs these conditions:
 - Unlock the device.
 - Set the USB mode to **File Transfer / MTP**.
 - Close Android File Transfer, OpenMTP, Smart Switch and `adb`.
+
+On macOS, the Image Capture daemon (`ptpcamerad`) claims the MTP interface.
+The daemon starts again within 2 seconds after a kill. The `e2e` target stops
+the daemon every 100 milliseconds while the suite runs. Do not run the suite
+with `node --test` on macOS. Use `make e2e`.
 
 The suite creates files with the `mtp-web-e2e-` prefix. It deletes only the
 files that it created. It does not delete other objects.
