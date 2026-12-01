@@ -5,6 +5,9 @@ NPX ?= npx --no-install --loglevel=error
 COREPACK ?= npx --yes --package=corepack@0.34.7 --loglevel=error -- corepack
 YARN ?= $(COREPACK) yarn
 
+RELEASE_VERSION ?= $(shell $(NODE) -p "require('./package.json').version")
+PREVIEW_VERSION = $(if $(VERSION),$(VERSION),$(RELEASE_VERSION))
+
 .DEFAULT_GOAL := help
 
 # Hide the recipe lines. Print a message in each target instead.
@@ -92,9 +95,10 @@ rebuild:
 	npm rebuild usb
 
 release: ## Tag VERSION=x.y.z on the default branch and publish
+	if [ -z "$(VERSION)" ]; then echo "Set VERSION=x.y.z. Example: make release VERSION=0.5.0"; exit 1; fi
 	echo "Releasing version $(VERSION)"
 	VERSION="$(VERSION)" DRY_RUN="$(DRY_RUN)" bash scripts/release.sh
 
-release-dry-run: ## Preview release steps for VERSION=x.y.z
-	echo "Previewing the release of version $(VERSION)"
-	VERSION="$(VERSION)" DRY_RUN=1 bash scripts/release.sh
+release-dry-run: ## Preview release steps. Defaults to the package.json version
+	echo "Previewing the release of version $(PREVIEW_VERSION)"
+	VERSION="$(PREVIEW_VERSION)" DRY_RUN=1 bash scripts/release.sh
