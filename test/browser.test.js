@@ -84,6 +84,16 @@ test('Node imports the package through the exports map', async () => {
   assert.equal(typeof module.OBJECT_FORMAT, 'object');
 });
 
+test('the hardware smoke test uses the Node entry', async () => {
+  const source = await readFile(
+    new URL('../scripts/manual-test.js', import.meta.url),
+    'utf8',
+  );
+
+  assert.match(source, /from\s+['"]mtp-web['"]/);
+  assert.doesNotMatch(source, /from\s+['"]\.\.\/src\/mtp\.js['"]/);
+});
+
 test('Vite builds a browser import without the native usb module', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mtp-web-vite-'));
 
