@@ -27,8 +27,12 @@ test/types/consumer.ts             TypeScript consumer fixture
 e2e/device.test.js                 physical-device WebUSB tests with Puppeteer
 e2e/fixture.html                   test page for the E2E suite
 e2e/server.js                      local HTTP server for the E2E page
+e2e/detect-device.js               finds the connected MTP device for the E2E suite
 scripts/manual-test.js             hardware smoke test
+scripts/macos-ptp.js               macOS Image Capture guard for hardware checks
+scripts/e2e.js                     E2E runner with the macOS USB guard
 scripts/build-demo.js              builds the standalone demo bundle
+scripts/serve-demo.js              serves the built demo and opens the browser
 scripts/release.sh                 releases a version and publishes it
 _site/index.html                   browser demo page
 _site/script.js                    browser demo source logic
@@ -94,7 +98,7 @@ test after you change the `usb` version.
 make e2e
 ```
 
-The suite starts Chrome, opens the WebUSB device picker, selects the Samsung
+The suite starts Chrome, opens the WebUSB device picker, selects the first MTP
 device and drives the browser demo code. It needs these conditions:
 
 - Connect the device with a data cable.
@@ -102,24 +106,29 @@ device and drives the browser demo code. It needs these conditions:
 - Set the USB mode to **File Transfer / MTP**.
 - Close Android File Transfer, OpenMTP, Smart Switch and `adb`.
 
+On macOS, the Image Capture daemon (`ptpcamerad`) claims the MTP interface.
+The daemon starts again within 2 seconds after a kill. The `e2e` target stops
+the daemon every 100 milliseconds while the suite runs. Do not run the suite
+with `node --test` on macOS. Use `make e2e`.
+
 The suite creates files with the `mtp-web-e2e-` prefix. It deletes only the
 files that it created. It does not delete other objects.
 
 A read-only storage skips the upload and delete tests. Unlock the phone to run
 them. Set `E2E_REQUIRE_WRITE=1` to fail when the storage is read-only.
 
-The suite reads a device from the Samsung vendor ID by default. Use these
-environment variables to change the target:
+The suite detects the first MTP device. Use these environment variables to
+change the target:
 
-| Variable                   | Default | Purpose                                           |
-| -------------------------- | ------- | ------------------------------------------------- |
-| `E2E_VENDOR_ID`            | `04e8`  | USB vendor ID in hexadecimal.                     |
-| `E2E_PRODUCT_ID`           | none    | USB product ID in hexadecimal.                    |
-| `E2E_DEVICE_NAME`          | samsung | Case-insensitive part of the product name.        |
-| `E2E_REQUIRE_WRITE`        | `0`     | Fail when the storage is read-only.               |
-| `E2E_HEADLESS`             | `0`     | Run Chrome without a window. The picker can fail. |
-| `E2E_TIMEOUT_MS`           | 30000   | Device prompt timeout in milliseconds.            |
-| `E2E_OPERATION_TIMEOUT_MS` | 120000  | Total test timeout in milliseconds.               |
+| Variable                   | Default  | Purpose                                           |
+| -------------------------- | -------- | ------------------------------------------------- |
+| `E2E_VENDOR_ID`            | detected | USB vendor ID in hexadecimal.                     |
+| `E2E_PRODUCT_ID`           | detected | USB product ID in hexadecimal.                    |
+| `E2E_DEVICE_NAME`          | detected | Case-insensitive part of the product name.        |
+| `E2E_REQUIRE_WRITE`        | `0`      | Fail when the storage is read-only.               |
+| `E2E_HEADLESS`             | `0`      | Run Chrome without a window. The picker can fail. |
+| `E2E_TIMEOUT_MS`           | 30000    | Device prompt timeout in milliseconds.            |
+| `E2E_OPERATION_TIMEOUT_MS` | 120000   | Total test timeout in milliseconds.               |
 
 The suite writes a screenshot to `e2e/artifacts/` when a test fails.
 
@@ -129,9 +138,22 @@ The suite writes a screenshot to `e2e/artifacts/` when a test fails.
 make manual-test
 ```
 
-Edit the vendor and product IDs at the top of `scripts/manual-test.js` first.
-The script reads the newest `.ibf` object on the device, writes it to the
-current directory and prints the size.
+The script finds the first MTP device. It reads the newest file at or below
+32 MiB and writes the file to the current directory. It imports the Node entry
+through the `mtp-web` package name. On macOS, the target stops the Image
+Capture daemon while the script runs.
+
+Use these environment variables to change the target:
+
+| Variable             | Default  | Purpose                              |
+| -------------------- | -------- | ------------------------------------ |
+| `MTP_VENDOR_ID`      | none     | USB vendor ID in hexadecimal.        |
+| `MTP_PRODUCT_ID`     | none     | USB product ID in hexadecimal.       |
+| `MTP_FILE_EXTENSION` | none     | File suffix to read, such as `.ibf`. |
+| `MTP_MAX_BYTES`      | 33554432 | Largest file to read, in bytes.      |
+
+The size limit prevents a large video from filling memory. Raise
+`MTP_MAX_BYTES` to read a larger file.
 
 ## Standalone demo
 
@@ -140,9 +162,15 @@ make demo
 ```
 
 The command uses Vite to bundle `_site/script.js` and the browser library into
-`_site/demo.js`. The page loads `demo.js` as a classic script. It has no module
-imports and no server requirement. Open `_site/index.html` directly in a
-Chromium browser.
+`_site/demo.js`. Then it serves `_site` with a Python HTTP server and opens the
+default browser. Press Ctrl+C to stop the server.
+
+`DEMO_PORT` sets the port. The default is a free port. `DEMO_NO_OPEN=1` stops
+the browser launch. Python 3 must be installed.
+
+When the shell is not interactive, the command only builds. CI uses this path.
+
+The page loads `demo.js` as a classic script. It has no module imports.
 
 Run `make check` to confirm that `_site/demo.js` is current. Run
 `make demo` after a change to the library or the demo logic. The `_site/`

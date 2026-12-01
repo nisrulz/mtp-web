@@ -1,16 +1,51 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import test, { after, before } from 'node:test';
-import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 
 import puppeteer from 'puppeteer';
 
 import { STORAGE_ACCESS } from '../src/mtp.js';
 import { startServer } from './server.js';
 
-const VENDOR_ID = parseHex(process.env.E2E_VENDOR_ID, 0x04e8);
-const PRODUCT_ID = parseHex(process.env.E2E_PRODUCT_ID, null);
-const DEVICE_NAME = (process.env.E2E_DEVICE_NAME ?? 'samsung').toLowerCase();
+const REQUESTED_VENDOR = parseHex(process.env.E2E_VENDOR_ID, null);
+const REQUESTED_PRODUCT = parseHex(process.env.E2E_PRODUCT_ID, null);
+const CONNECTED =
+  REQUESTED_VENDOR == null && REQUESTED_PRODUCT == null ? detectDevice() : null;
+
+const VENDOR_ID = REQUESTED_VENDOR ?? CONNECTED?.vendorId ?? 0x04e8;
+const PRODUCT_ID = REQUESTED_PRODUCT ?? CONNECTED?.productId ?? null;
+const DEVICE_NAME = (
+  process.env.E2E_DEVICE_NAME ??
+  CONNECTED?.productName ??
+  'samsung'
+).toLowerCase();
+
+if (
+  REQUESTED_VENDOR == null &&
+  REQUESTED_PRODUCT == null &&
+  CONNECTED == null
+) {
+  console.warn(
+    'No MTP device detected. Connect a phone in File Transfer mode. ' +
+      'The unit tests use a fake device. Run make check.',
+  );
+}
+
+function detectDevice() {
+  try {
+    const output = execFileSync(
+      process.execPath,
+      [fileURLToPath(new URL('./detect-device.js', import.meta.url))],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    );
+    return JSON.parse(output);
+  } catch {
+    return null;
+  }
+}
 const HEADLESS = process.env.E2E_HEADLESS === '1';
 const REQUIRE_WRITE = process.env.E2E_REQUIRE_WRITE === '1';
 const PROMPT_TIMEOUT = Number(process.env.E2E_TIMEOUT_MS ?? 30000);
@@ -181,7 +216,7 @@ after(async () => {
 });
 
 test(
-  'physical Samsung device over WebUSB',
+  'physical MTP device over WebUSB',
   { timeout: OPERATION_TIMEOUT },
   async t => {
     let failure;
@@ -209,7 +244,7 @@ test(
           if (Date.now() > deadline) {
             throw new Error(
               'Timed out waiting for the WebUSB prompt or the device.' +
-                guard('Chrome must list the Samsung device in the picker.'),
+                guard('Chrome must list the MTP device in the picker.'),
             );
           }
           await sleep(100);

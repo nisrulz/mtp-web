@@ -27,7 +27,20 @@ interface name is `MTP`. It tries each matching alternate setting. It resets
 the device one time after a claim failure.
 Interface cleanup has a 15-second timeout. The library tries another candidate
 when one is available.
-On macOS the system can keep the device after a crash. Unplug the device and
+On macOS, the Image Capture daemon (`ptpcamerad`) takes exclusive access to the
+Still Image interface. Quit Image Capture and Photos first. The daemon starts
+again within 2 seconds after a kill. Stop it in a loop while the page uses the
+device:
+
+```bash
+while :; do pkill -9 -x ptpcamerad; sleep 0.1; done
+```
+
+The `make e2e` and `make manual-test` targets run this loop for you. Do not use
+`launchctl disable` or the Image Capture "opens: No application" preference.
+Both fail on current macOS versions.
+
+The system can also keep the device after a crash. Unplug the device and
 connect it again.
 
 ## `Only the Android Debug Bridge (ADB) interface is available`

@@ -1,16 +1,104 @@
-// Hardware smoke test: reads the newest .ibf file from a MediaTek-based
-// device. Change the vendor/product IDs for your own hardware before running.
+// Hardware smoke test: connects to the first MTP device, reads the newest file
+// at or below 32 MiB and writes it to the current directory.
 //
 //   make manual-test
 //
+// Set MTP_VENDOR_ID, MTP_PRODUCT_ID, MTP_FILE_EXTENSION and MTP_MAX_BYTES to
+// change the target. Vendor and product IDs are hexadecimal. The extension is a
+// suffix such as .ibf. The size limit is in bytes.
+//
 import fs from 'node:fs';
 import path from 'node:path';
-import Mtp from '../src/mtp.js';
+import Mtp, { OBJECT_FORMAT } from 'mtp-web';
+import { usb } from 'usb';
 
-const vendorId = 0x0e8d;
-const productId = 0x201d;
+import { startPtpcameradGuard } from './macos-ptp.js';
 
-const mtp = new Mtp(vendorId, productId);
+const vendorId = parseHex(process.env.MTP_VENDOR_ID);
+const productId = parseHex(process.env.MTP_PRODUCT_ID);
+const extension = process.env.MTP_FILE_EXTENSION ?? '';
+const maxBytes = parsePositiveInteger(
+  process.env.MTP_MAX_BYTES,
+  32 * 1024 * 1024,
+);
+
+function parseHex(value) {
+  if (value == null || value === '') {
+    return null;
+  }
+  return Number.parseInt(value.replace(/^0x/i, ''), 16);
+}
+
+function parsePositiveInteger(value, fallback) {
+  const parsed = Number.parseInt(value ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function hasMtpInterface(device) {
+  return (device.configurations ?? []).some(configuration =>
+    (configuration.interfaces ?? []).some(iface =>
+      (iface.alternates ?? []).some(
+        alternate => alternate?.interfaceClass === 0x06,
+      ),
+    ),
+  );
+}
+
+async function findDevice() {
+  const devices = await usb.getDevices();
+  const matches = devices.filter(
+    candidate =>
+      (vendorId == null || candidate.vendorId === vendorId) &&
+      (productId == null || candidate.productId === productId),
+  );
+
+  return matches.find(hasMtpInterface) ?? null;
+}
+
+const device = await findDevice();
+if (device == null) {
+  console.error('No MTP device found. Connect a phone in File Transfer mode.');
+  process.exit(1);
+}
+
+startPtpcameradGuard();
+const mtp = new Mtp(vendorId, productId, device);
+
+async function findNewestFile() {
+  let handles = await mtp.getObjectHandles(0xffffffff, 0, 0);
+  if (handles.length === 0) {
+    handles = await mtp.getObjectHandles(0xffffffff, 0, 0xffffffff);
+  }
+
+  handles.sort((a, b) => b - a);
+
+  let skippedForSize = false;
+  for (const handle of handles) {
+    const { filename, format, size } = await mtp.getObjectInfo(handle);
+    if (format === OBJECT_FORMAT.ASSOCIATION) {
+      continue;
+    }
+    if (extension && !filename.endsWith(extension)) {
+      continue;
+    }
+    if (size > maxBytes) {
+      skippedForSize = true;
+      continue;
+    }
+    return { handle, filename };
+  }
+
+  if (skippedForSize) {
+    throw new Error(
+      `No file at or below ${maxBytes} bytes was found. Raise MTP_MAX_BYTES.`,
+    );
+  }
+  throw new Error(
+    extension
+      ? `No ${extension} object found on the device.`
+      : 'No file found on the device.',
+  );
+}
 
 mtp.addEventListener('error', event => {
   console.error('MTP error:', event.error ?? event);
@@ -19,24 +107,7 @@ mtp.addEventListener('error', event => {
 mtp.addEventListener('ready', async () => {
   try {
     await mtp.openSession();
-    const handles = await mtp.getObjectHandles();
-
-    handles.sort((a, b) => b - a);
-    console.log('Handles:', handles);
-
-    let fileName;
-    let objectHandle;
-    for (let i = 0; i < handles.length; i += 1) {
-      objectHandle = handles[i];
-      fileName = await mtp.getFileName(objectHandle);
-      if (fileName.endsWith('.ibf')) {
-        break;
-      }
-    }
-
-    if (!fileName?.endsWith('.ibf')) {
-      throw new Error('No .ibf object found on the device.');
-    }
+    const { handle: objectHandle, filename: fileName } = await findNewestFile();
 
     const outputName = path.basename(fileName);
     const hasControlCharacter = [...outputName].some(character => {

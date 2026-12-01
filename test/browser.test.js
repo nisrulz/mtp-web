@@ -27,6 +27,22 @@ test('the standalone demo parses as a classic script', async () => {
   assert.doesNotThrow(() => new Script(source, { filename: 'demo.js' }));
 });
 
+test('the published demo exposes folder creation and rename', async () => {
+  const html = await readFile(
+    new URL('../_site/index.html', import.meta.url),
+    'utf8',
+  );
+  assert.match(html, /id="new-folder"/);
+
+  const bundle = await readFile(
+    new URL('../_site/demo.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(bundle, /New folder/);
+  assert.match(bundle, /createFolder\(/);
+  assert.match(bundle, /renameObject\(/);
+});
+
 test('the browser entry contains no usb import', async () => {
   const source = await readFile(
     new URL('../src/mtp.js', import.meta.url),
@@ -66,6 +82,16 @@ test('Node imports the package through the exports map', async () => {
 
   assert.equal(typeof module.default, 'function');
   assert.equal(typeof module.OBJECT_FORMAT, 'object');
+});
+
+test('the hardware smoke test uses the Node entry', async () => {
+  const source = await readFile(
+    new URL('../scripts/manual-test.js', import.meta.url),
+    'utf8',
+  );
+
+  assert.match(source, /from\s+['"]mtp-web['"]/);
+  assert.doesNotMatch(source, /from\s+['"]\.\.\/src\/mtp\.js['"]/);
 });
 
 test('Vite builds a browser import without the native usb module', async () => {

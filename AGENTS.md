@@ -27,9 +27,13 @@ runtime dependency. Do not add analytics, telemetry or tracking code.
 | `e2e/device.test.js`          | Physical-device WebUSB suite. Puppeteer drives the browser and the real device              |
 | `e2e/fixture.html`            | Test page for the E2E suite                                                                 |
 | `e2e/server.js`               | Local HTTP server for the E2E page                                                          |
+| `e2e/detect-device.js`        | Finds the connected MTP device for the E2E suite                                            |
 | `scripts/manual-test.js`      | Hardware smoke test                                                                         |
+| `scripts/macos-ptp.js`        | Stops the macOS Image Capture daemon during hardware checks                                 |
+| `scripts/e2e.js`              | Runs the E2E suite and stops the macOS Image Capture daemon                                 |
 | `scripts/build-demo.js`       | Builds the standalone demo bundle                                                           |
-| `_site/index.html`            | Browser demo: connect, list, download, upload, delete                                       |
+| `scripts/serve-demo.js`       | Serves the built demo and opens the default browser                                         |
+| `_site/index.html`            | Browser demo: connect, list, create folder, rename, download, upload, delete                |
 | `_site/script.js`             | Browser demo source logic                                                                   |
 | `_site/demo.js`               | Generated standalone browser bundle                                                         |
 | `_site/style.css`             | Browser demo styles                                                                         |
