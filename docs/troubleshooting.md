@@ -36,9 +36,9 @@ device:
 while :; do pkill -9 -x ptpcamerad; sleep 0.1; done
 ```
 
-The `make e2e` target runs this loop for you. Do not use `launchctl disable` or
-the Image Capture "opens: No application" preference. Both fail on current
-macOS versions.
+The `make e2e` and `make manual-test` targets run this loop for you. Do not use
+`launchctl disable` or the Image Capture "opens: No application" preference.
+Both fail on current macOS versions.
 
 The system can also keep the device after a crash. Unplug the device and
 connect it again.
