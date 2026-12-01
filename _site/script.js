@@ -10,6 +10,7 @@ const storageNote = document.querySelector('#storage-note');
 const refreshButton = document.querySelector('#refresh');
 const fileInput = document.querySelector('#file');
 const uploadButton = document.querySelector('#upload');
+const newFolderButton = document.querySelector('#new-folder');
 const table = document.querySelector('#objects');
 const filesTable = document.querySelector('#files-table');
 const emptyState = document.querySelector('#empty-state');
@@ -119,6 +120,12 @@ const ICONS = {
     'M4 13a8.1 8.1 0 0 0 15.5 2M20 20v-5h-5',
   ],
   upload: ['M12 16V4', 'm6 10 6-6 6 6', 'M4 20h16'],
+  newFolder: [
+    'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+    'M12 11v6',
+    'M9 14h6',
+  ],
+  rename: ['M12 20h9', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z'],
   download: ['M12 4v12', 'm6 10 6 6 6-6', 'M4 20h16'],
   trash: ['M3 6h18', 'M8 6V4h8v2', 'M19 6l-1 14H6L5 6', 'M10 11v6', 'M14 11v6'],
   copy: ['M8 8h11v11H8z', 'M5 16V5h11'],
@@ -292,7 +299,7 @@ async function disconnect({ silent = false } = {}) {
   storageValue.textContent = 'No storage found';
   showEmptyState();
   setFileCount('No items', 'neutral');
-  updateUploadState();
+  updateWriteState();
   connectButton.disabled = !usbSupported;
   updateConnectionState();
 
@@ -341,28 +348,36 @@ function goBackOneFolder() {
   );
 }
 
-function updateUploadState() {
+function updateWriteState() {
+  const disabled =
+    !mtp ||
+    currentStorage() == null ||
+    (storageInfo.get(currentStorage())?.readOnly ?? true);
+
+  uploadButton.disabled = disabled;
+  newFolderButton.disabled = disabled;
+
   if (!mtp) {
-    uploadButton.disabled = true;
     uploadButton.title = 'Connect your phone to upload files.';
+    newFolderButton.title = 'Connect your phone to create folders.';
     storageNote.textContent = '';
     return;
   }
 
   if (currentStorage() == null) {
-    uploadButton.disabled = true;
     uploadButton.title = 'No storage is available.';
+    newFolderButton.title = 'No storage is available.';
     storageNote.textContent = '';
     return;
   }
 
-  const info = storageInfo.get(currentStorage());
-  const readOnly = info?.readOnly ?? true;
-
-  uploadButton.disabled = readOnly;
+  const readOnly = storageInfo.get(currentStorage())?.readOnly ?? true;
   uploadButton.title = readOnly ? 'This storage is read only.' : '';
+  newFolderButton.title = readOnly
+    ? 'This storage is read only.'
+    : 'Create a folder here';
   storageNote.textContent = readOnly
-    ? 'This storage is read only. You can download files, but you cannot upload.'
+    ? 'This storage is read only. You can download and open files, but you cannot upload, rename or create folders.'
     : '';
 }
 
@@ -434,7 +449,7 @@ function chooseStorage(id, { load = true, focus = true } = {}) {
   resetFolders();
   updateStorageLabel();
   closeStorageMenu({ focus });
-  updateUploadState();
+  updateWriteState();
 
   if (load) {
     loadObjects().catch(error =>
@@ -462,6 +477,10 @@ function canDelete() {
     accessCapability === STORAGE_ACCESS.READ_WRITE ||
     accessCapability === STORAGE_ACCESS.READ_ONLY_WITH_DELETE
   );
+}
+
+function canWrite() {
+  return storageInfo.get(currentStorage())?.readOnly === false;
 }
 
 async function loadStorages() {
@@ -493,7 +512,7 @@ async function loadStorages() {
   } else {
     selectedStorageId = null;
     updateStorageLabel();
-    updateUploadState();
+    updateWriteState();
   }
 }
 
@@ -522,6 +541,33 @@ function addRow(object) {
   const actions = document.createElement('td');
   const actionGroup = document.createElement('div');
   actionGroup.className = 'row-actions';
+
+  const rename = document.createElement('button');
+  rename.className = 'button small icon-button';
+  rename.type = 'button';
+  rename.setAttribute('aria-label', `Rename ${object.filename}`);
+  setIcon(rename, 'rename');
+  rename.disabled = !canWrite();
+  rename.title = rename.disabled ? 'This storage is read only.' : 'Rename';
+  rename.addEventListener('click', async () => {
+    const nextName = prompt(`Rename ${object.filename}`, object.filename);
+    if (nextName == null) {
+      return;
+    }
+
+    const name = nextName.trim();
+    if (name === '' || name === object.filename) {
+      return;
+    }
+
+    try {
+      await mtp.renameObject(object.handle, name);
+      setNotice(`Renamed ${object.filename} to ${name}`);
+      await loadObjects();
+    } catch (error) {
+      setNotice(describeError(error, 'Could not rename that item'), 'danger');
+    }
+  });
 
   const download = document.createElement('button');
   download.className = 'button small icon-button';
@@ -562,6 +608,7 @@ function addRow(object) {
     }
   });
 
+  actionGroup.append(rename);
   if (object.format !== 0x3001) {
     actionGroup.append(download);
   }
@@ -666,7 +713,7 @@ connectButton.addEventListener('click', async () => {
     await loadObjects();
 
     fileInput.disabled = false;
-    updateUploadState();
+    updateWriteState();
     setStatus(`Connected to ${device.productName || 'your phone'}`, 'success');
   } catch (error) {
     appendLog('error', 'Connection failed', { error });
@@ -819,9 +866,34 @@ async function uploadSelectedFile() {
     fileInput.value = '';
     uploadButton.removeAttribute('aria-busy');
     setUploadLabel('Upload file');
-    updateUploadState();
+    updateWriteState();
   }
 }
+
+newFolderButton.addEventListener('click', async () => {
+  const name = prompt('New folder name');
+  if (name == null) {
+    return;
+  }
+
+  const folderName = name.trim();
+  if (folderName === '') {
+    setNotice('Enter a folder name.', 'danger');
+    return;
+  }
+
+  try {
+    await mtp.createFolder({
+      storageId: currentStorage(),
+      parentObjectHandle: currentFolder().handle,
+      name: folderName,
+    });
+    setNotice(`Created folder ${folderName}`);
+    await loadObjects();
+  } catch (error) {
+    setNotice(describeError(error, 'Could not create that folder'), 'danger');
+  }
+});
 
 uploadButton.addEventListener('click', () => {
   fileInput.click();
@@ -842,6 +914,7 @@ setIcon(folderBackButton, 'back');
 setIcon(refreshButton, 'refresh');
 setIcon(disconnectButton, 'disconnect');
 setIcon(uploadButton, 'upload');
+setIcon(newFolderButton, 'newFolder');
 if (copyLogButton) {
   setIcon(copyLogButton, 'copy');
   copyLogButton.addEventListener('click', event => {
@@ -854,7 +927,7 @@ folderBackButton.addEventListener('click', goBackOneFolder);
 updateFolderHeader();
 updateThemeToggle();
 updateConnectionState();
-updateUploadState();
+updateWriteState();
 showEmptyState();
 appendLog('info', 'Demo ready');
 

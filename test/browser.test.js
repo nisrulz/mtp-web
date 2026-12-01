@@ -27,6 +27,22 @@ test('the standalone demo parses as a classic script', async () => {
   assert.doesNotThrow(() => new Script(source, { filename: 'demo.js' }));
 });
 
+test('the published demo exposes folder creation and rename', async () => {
+  const html = await readFile(
+    new URL('../_site/index.html', import.meta.url),
+    'utf8',
+  );
+  assert.match(html, /id="new-folder"/);
+
+  const bundle = await readFile(
+    new URL('../_site/demo.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(bundle, /New folder/);
+  assert.match(bundle, /createFolder\(/);
+  assert.match(bundle, /renameObject\(/);
+});
+
 test('the browser entry contains no usb import', async () => {
   const source = await readFile(
     new URL('../src/mtp.js', import.meta.url),
