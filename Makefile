@@ -52,10 +52,11 @@ _demo-bundle-check:
 	$(NODE) scripts/build-demo.js --check
 	cmp -s img/logo.svg _site/img/logo.svg || (echo "_site/img/logo.svg is stale. Run \`make demo\`."; exit 1)
 
-demo: ## Build the browser demo for local use or GitHub Pages
+demo: ## Build and serve the browser demo
 	$(NODE) scripts/build-demo.js
 	mkdir -p _site/img
 	cp img/logo.svg _site/img/logo.svg
+	if [ -t 1 ]; then $(NODE) scripts/serve-demo.js; fi
 
 e2e: ## Run browser tests against a physical device
 	$(NODE) scripts/e2e.js
