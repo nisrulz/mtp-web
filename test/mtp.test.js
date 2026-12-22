@@ -1836,13 +1836,15 @@ test('logging is silent by default and can be enabled', async () => {
 });
 
 test('an invalid log level throws a clear error', () => {
-  assert.throws(
-    () =>
-      new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)), {
-        logLevel: 'verbose',
-      }),
-    /logLevel must be one of/,
-  );
+  for (const logLevel of ['verbose', 'toString', 'constructor']) {
+    assert.throws(
+      () =>
+        new Mtp(0x1234, 0x5678, new FakeDevice(new Uint8Array(0)), {
+          logLevel,
+        }),
+      /logLevel must be one of/,
+    );
+  }
 });
 
 test('uploadFile looks up the handle when the device omits it', async () => {

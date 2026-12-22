@@ -147,7 +147,7 @@ const DEFAULT_LOG_LEVEL = 'silent';
 
 function normalizeLogLevel(value) {
   const level = value ?? DEFAULT_LOG_LEVEL;
-  if (!(level in LOG_LEVELS)) {
+  if (!Object.hasOwn(LOG_LEVELS, level)) {
     throw new RangeError(
       `logLevel must be one of ${Object.keys(LOG_LEVELS).join(', ')}.`,
     );
