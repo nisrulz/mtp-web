@@ -2211,6 +2211,9 @@
 		}
 		/** Read exactly one complete MTP container. */
 		async read(deadline = Date.now() + this.transferDeadlineMs, uploadDeadline) {
+			return this._enqueue(() => this._readDirect(deadline, uploadDeadline));
+		}
+		async _readDirect(deadline, uploadDeadline) {
 			await this._fillReceiveBuffer(12, deadline, uploadDeadline);
 			const containerLength = this._receiveBuffer.readContainerLength();
 			if (containerLength < 12) {
@@ -2233,7 +2236,7 @@
 		async _readNonEventContainer(deadline, uploadDeadline) {
 			let skippedEvents = 0;
 			for (;;) {
-				const container = await this.read(deadline, uploadDeadline);
+				const container = await this._readDirect(deadline, uploadDeadline);
 				if (container.typeValue !== 4) return container;
 				skippedEvents += 1;
 				if (skippedEvents > this.maxEventBlocks) {
@@ -2250,6 +2253,9 @@
 		* OK response is returned to the caller as the whole result.
 		*/
 		async readData(deadline = Date.now() + this.transferDeadlineMs, operationCode, uploadDeadline) {
+			return this._enqueue(() => this._readDataDirect(deadline, operationCode, uploadDeadline));
+		}
+		async _readDataDirect(deadline, operationCode, uploadDeadline) {
 			const container = await this._readDataPhase(deadline, operationCode, uploadDeadline);
 			if (container.typeValue === 3 && container.codeValue !== CODE.OK.value) throw new MtpResponseError(container, operationCode);
 			return container;
@@ -2285,7 +2291,7 @@
 				return this.#interruptEvents.wait(this._interruptInEndpointNumber, timeout);
 			}
 			return this._enqueue(async () => {
-				const container = await this.read(Date.now() + timeout);
+				const container = await this._readDirect(Date.now() + timeout);
 				if (container.typeValue !== 4) {
 					this.transportHealthy = false;
 					throw new Error(`Expected an MTP event, received ${container.type}.`);

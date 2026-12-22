@@ -2717,6 +2717,41 @@ test('read rejects a header with a length below 12', async () => {
   await assert.rejects(() => mtp.read(), /Invalid MTP container length/);
 });
 
+test('read and readData wait for queued commands', async () => {
+  const device = new FakeDevice(
+    concatBytes([response(OK, 0), response(OK, 1), response(OK, 2)]),
+  );
+  let transferCount = 0;
+  const transferIn = device.transferIn.bind(device);
+  device.transferIn = (endpoint, length) => {
+    transferCount += 1;
+    return transferIn(endpoint, Math.min(length, 12));
+  };
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  const transfersAfterOpen = transferCount;
+
+  let release;
+  const gate = new Promise(resolve => {
+    release = resolve;
+  });
+  const pending = mtp._enqueue(async () => {
+    await gate;
+  });
+
+  const read = mtp.read();
+  const readData = mtp.readData();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(transferCount, transfersAfterOpen);
+
+  release();
+  await pending;
+  assert.equal((await read).transactionID, 1);
+  assert.equal((await readData).transactionID, 2);
+  assert.equal(transferCount, transfersAfterOpen + 2);
+});
+
 test('readData returns an OK response that replaces an empty data phase', async () => {
   const stream = concatBytes([response(OK, 0), response(OK, 1)]);
   const mtp = new Mtp(0x1234, 0x5678, new FakeDevice(stream));

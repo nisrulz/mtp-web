@@ -814,6 +814,10 @@ export default class Mtp extends EventTarget {
 
   /** Read exactly one complete MTP container. */
   async read(deadline = Date.now() + this.transferDeadlineMs, uploadDeadline) {
+    return this._enqueue(() => this._readDirect(deadline, uploadDeadline));
+  }
+
+  async _readDirect(deadline, uploadDeadline) {
     await this._fillReceiveBuffer(
       CONTAINER_HEADER_BYTES,
       deadline,
@@ -852,7 +856,7 @@ export default class Mtp extends EventTarget {
     let skippedEvents = 0;
 
     for (;;) {
-      const container = await this.read(deadline, uploadDeadline);
+      const container = await this._readDirect(deadline, uploadDeadline);
       if (container.typeValue !== EVENT_BLOCK) {
         return container;
       }
@@ -880,6 +884,12 @@ export default class Mtp extends EventTarget {
     operationCode,
     uploadDeadline,
   ) {
+    return this._enqueue(() =>
+      this._readDataDirect(deadline, operationCode, uploadDeadline),
+    );
+  }
+
+  async _readDataDirect(deadline, operationCode, uploadDeadline) {
     const container = await this._readDataPhase(
       deadline,
       operationCode,
@@ -965,7 +975,7 @@ export default class Mtp extends EventTarget {
     }
 
     return this._enqueue(async () => {
-      const container = await this.read(Date.now() + timeout);
+      const container = await this._readDirect(Date.now() + timeout);
       if (container.typeValue !== EVENT_BLOCK) {
         this.transportHealthy = false;
         throw new Error(`Expected an MTP event, received ${container.type}.`);
