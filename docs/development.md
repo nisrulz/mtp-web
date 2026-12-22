@@ -15,7 +15,7 @@ src/protocol/datasets.js           device, storage and object information
 src/protocol/properties.js         property values, descriptors and lists
 src/protocol/response-error.js     error for a non-OK MTP response
 src/internal/timeouts.js           timers, upload deadlines and abort errors
-src/transport/usb-interfaces.js    USB configuration and interface selection
+src/transport/usb-interfaces.js    USB device detection, configuration and interface selection
 src/transport/interrupt-events.js  pending interrupt reads and event waits
 src/transport/receive-buffer.js    USB input bytes across container boundaries
 src/transfers/data-out.js          outbound data headers and payload chunks
@@ -23,6 +23,7 @@ src/transfers/upload.js            upload metadata, data and handle lookup
 test/mtp.test.js                   unit tests with a fake USB device
 test/usb.test.js                   dependency contract tests for usb
 test/browser.test.js               browser entry and Vite build tests
+test/detect-device.test.js         MTP device detection tests
 test/types/consumer.ts             TypeScript consumer fixture
 e2e/device.test.js                 physical-device WebUSB tests with Puppeteer
 e2e/fixture.html                   test page for the E2E suite
@@ -83,7 +84,7 @@ Run `make fix` to format the files and apply automatic lint fixes.
 
 Run `make audit` to check the dependencies for moderate or higher
 vulnerabilities. It needs network access. CI runs this check on pushes to
-`master`, pull requests and each Monday.
+`master` and on pull requests.
 
 The unit tests run on `node:test` and need no hardware. A fake device replays
 MTP containers. The tests cover the reader, the writer, the transaction checks
@@ -99,7 +100,7 @@ make e2e
 ```
 
 The suite starts Chrome, opens the WebUSB device picker, selects the first MTP
-device and drives the browser demo code. It needs these conditions:
+device and drives the E2E fixture page. It needs these conditions:
 
 - Connect the device with a data cable.
 - Unlock the device.
@@ -117,8 +118,8 @@ files that it created. It does not delete other objects.
 A read-only storage skips the upload and delete tests. Unlock the phone to run
 them. Set `E2E_REQUIRE_WRITE=1` to fail when the storage is read-only.
 
-The suite detects the first MTP device. Use these environment variables to
-change the target:
+The suite detects the first MTP device with a Still Image or Android vendor
+interface. Use these environment variables to change the target:
 
 | Variable                   | Default  | Purpose                                           |
 | -------------------------- | -------- | ------------------------------------------------- |
@@ -138,10 +139,10 @@ The suite writes a screenshot to `e2e/artifacts/` when a test fails.
 make manual-test
 ```
 
-The script finds the first MTP device. It reads the newest file at or below
-32 MiB and writes the file to the current directory. It imports the Node entry
-through the `mtp-web` package name. On macOS, the target stops the Image
-Capture daemon while the script runs.
+The script finds the first MTP device with a Still Image or Android vendor
+interface. It reads the newest file at or below 32 MiB and writes the file to
+the current directory. It imports the Node entry through the `mtp-web` package
+name. On macOS, the target stops the Image Capture daemon while the script runs.
 
 Use these environment variables to change the target:
 

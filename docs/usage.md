@@ -4,10 +4,10 @@
 devices. An object is a file or a folder.
 
 `getFile()` loads one complete object into memory as a `Uint8Array`.
-`getFileStream()` reads an object in chunks. The writer accepts a whole buffer
-or an `AsyncIterable` of chunks. A whole-buffer upload needs that much free
-memory. A streaming upload needs the declared size and sends each chunk as it
-arrives.
+`getFileStream()` reads an object in chunks. `uploadFile()` accepts a whole
+buffer or an `AsyncIterable` of chunks. A whole-buffer upload needs that much
+free memory. A streaming upload needs the declared size and sends each chunk as
+it arrives.
 
 ## Android phones
 
@@ -226,14 +226,13 @@ boundary; set `sendZeroLengthPacket: true` for those devices.
 
 If the folder already contains the file name, the device rejects
 `SendObjectInfo` with `GeneralError`. `uploadFile()` retries with
-`name (2).ext`, then `name (3).ext`, up to 10 names. The returned object handle
-is the new file. Call `getObjectInfo(handle)` to read the final file name.
+`name (2).ext`, then `name (3).ext`, up to 10 names. Each retry name stays
+within the 254-character MTP string limit. The returned object handle is the
+new file. Call `getObjectInfo(handle)` to read the final file name.
 
 An upload cannot stop cleanly after the data phase starts. An abort before the
 data phase throws `AbortError`. An abort after that point also marks the
 transport unhealthy.
-
-Property lists read or write many metadata fields in one command.
 
 A read-only storage rejects an upload with `StoreReadOnly`. A full storage
 rejects it with `StoreFull`. Both errors arrive as `MtpResponseError`.
@@ -405,14 +404,15 @@ console.log(mtp.getLogLevel());
 
 A custom logger can omit a level. The library then stays silent at that level.
 If a log function throws or rejects, the USB operation continues.
-Use `debug` to see USB writes, MTP commands and responses.
+Use `debug` to see USB writes, MTP commands and responses. An invalid log level
+throws `RangeError`.
 
 ## TypeScript
 
 The package includes hand-written declarations for the class, options, events,
 results and helpers. The declarations cover `DeviceInfo`, `PartialOrder`,
 `PartialState`, `UploadOptions`, `DevicePropDesc`, `ObjectPropDesc`,
-`PropertyForm` and the upload result.
+`PropertyForm` and `MtpOptions`.
 
 ```typescript
 import Mtp, { type DeviceInfo, type UploadOptions } from 'mtp-web';

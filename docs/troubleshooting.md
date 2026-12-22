@@ -51,9 +51,9 @@ the device. Select **File Transfer / MTP** on the phone.
 
 ## `USB transfer failed with status "stall"`
 
-The reader clears the halt and tries one time more. A second failure means the
-device rejects the request. Check that the object still exists and that the
-device is still in MTP mode.
+The library clears the endpoint halt and fails the command. Check that the
+object still exists and that the device is still in MTP mode. Call `recover()`
+before the next command.
 
 ## `Timed out waiting for data from the MTP device`
 
@@ -183,10 +183,11 @@ recovery steps above.
 ## An upload stalls after the last byte
 
 Some devices wait for the end of the USB transfer instead of the MTP container
-length. The library sends a zero-length packet when the file size is a multiple
-of the endpoint packet size. This packet ends the data phase. If the upload still
-stalls, the device may be busy. Call `recover()` and try again. Do not change the
-file size to work around the problem.
+length. Set `sendZeroLengthPacket: true` to send a zero-length packet when the
+data container length is a multiple of the endpoint packet size. This packet
+ends the data phase. If the upload still stalls, the device may be busy. Call
+`recover()` and try again. Do not change the file size to work around the
+problem.
 
 ## `OperationNotSupported` from a property or control command
 

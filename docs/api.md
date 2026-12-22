@@ -36,7 +36,7 @@ const mtp = new Mtp(vendorId, productId, device, options);
 | `writeChunkSize`        | `number`  | `512`       | USB OUT payload chunk size. Use `512` for the widest device compatibility.    |
 | `sendZeroLengthPacket`  | `boolean` | `false`     | Send a zero-length packet when a data phase ends on a packet boundary.        |
 
-An invalid limit throws `RangeError`.
+An invalid limit or `logLevel` throws `RangeError`.
 
 The constructor returns immediately and opens the device in the background. Use
 the `ready` promise or the `ready` event before the first call.
@@ -68,7 +68,8 @@ Do not upload sensitive data to an untrusted device.
 ## Methods
 
 The MTP command methods send commands one at a time. A call that arrives during
-another call waits for the first call to finish.
+another call waits for the first call to finish. The low-level `read()` and
+`readData()` methods use the same queue.
 
 ### `isSupported(navigatorLike?)`
 
@@ -264,7 +265,8 @@ Uploads one object. The options are `storageId`, `parentObjectHandle`,
 
 `data` accepts a `Uint8Array`, an `ArrayBuffer`, or an `AsyncIterable` of
 `Uint8Array` chunks. The method derives the size from a byte buffer. An
-`AsyncIterable` needs an explicit `size`.
+`AsyncIterable` needs an explicit `size`. `filename` must contain 1 to 254
+UTF-16 code units.
 
 The maximum object size is 4294967283 bytes (`0xfffffff3`). The object and its
 12-byte header must fit in the unsigned 32-bit container length.
@@ -279,7 +281,8 @@ The method calls `onProgress(sent)` after each chunk with the total bytes sent.
 
 If the folder already contains the file name, the device rejects
 `SendObjectInfo` with `GeneralError`. The method retries with `name (2).ext`,
-then `name (3).ext`, up to 10 names. It returns the object handle. Call
+then `name (3).ext`, up to 10 names. Each retry name stays within the
+254-character MTP string limit. It returns the object handle. Call
 `getObjectInfo(handle)` to read the final file name.
 It checks `signal` between chunks and throws an `AbortError`. An upload cannot
 stop cleanly after the data phase starts. An abort at that point marks the
@@ -334,7 +337,7 @@ with the transport-out-of-sync error.
 ### `setLogLevel(level)`
 
 Sets the log threshold: `silent`, `error`, `warn`, `info` or `debug`. The
-default is `silent`.
+default is `silent`. An invalid level throws `RangeError`.
 
 ### `getLogLevel()`
 
