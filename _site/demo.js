@@ -3184,6 +3184,7 @@
 	var storageInfo = /* @__PURE__ */ new Map();
 	var usbSupported = isSupported();
 	var logLines = [];
+	var DOWNLOAD_URL_REVOKE_MS = 1e3;
 	function logContext(context) {
 		if (!context) return "";
 		if (context.error instanceof Error) return ` ${context.error.name}: ${context.error.message}`;
@@ -3576,7 +3577,7 @@
 				link.href = url;
 				link.download = object.filename;
 				link.click();
-				setTimeout(() => URL.revokeObjectURL(url), 0);
+				setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_REVOKE_MS);
 				setNotice(`Downloaded ${object.filename}`);
 			} catch (error) {
 				setNotice(describeError(error, "Could not download that file"), "danger");

@@ -31,6 +31,7 @@ let folderStack = [{ handle: 0xffffffff, name: 'Storage root' }];
 const storageInfo = new Map();
 const usbSupported = isSupported();
 const logLines = [];
+const DOWNLOAD_URL_REVOKE_MS = 1000;
 
 function logContext(context) {
   if (!context) {
@@ -585,7 +586,7 @@ function addRow(object) {
       link.href = url;
       link.download = object.filename;
       link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_REVOKE_MS);
       setNotice(`Downloaded ${object.filename}`);
     } catch (error) {
       setNotice(describeError(error, 'Could not download that file'), 'danger');
