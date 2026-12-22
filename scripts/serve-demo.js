@@ -102,8 +102,8 @@ async function serve() {
   console.log(`\nServing the demo at ${color}${url}${reset}\n`);
   openBrowser(url);
 
-  const { code } = await exited;
-  process.exitCode = code ?? 0;
+  const { code, signal } = await exited;
+  process.exitCode = code ?? (signal ? 1 : 0);
 }
 
 serve().catch(error => {
