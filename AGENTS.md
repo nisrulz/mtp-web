@@ -19,7 +19,7 @@ runtime dependency. Do not add analytics, telemetry or tracking code.
 | `src/mtp.js`                  | Public exports for the browser and Node.js entries                                          |
 | `src/mtp-session.js`          | MTP session, command queue and direct USB I/O                                               |
 | `src/protocol/`               | Protocol codes, container framing, strings, lists, information datasets and property codecs |
-| `src/transport/`              | USB interface selection, receive buffer and interrupt event reads                           |
+| `src/transport/`              | USB device detection, interface selection, receive buffer and interrupt event reads         |
 | `src/transfers/`              | Outbound data containers, chunking and the upload workflow                                  |
 | `src/internal/timeouts.js`    | Timers, upload deadlines and abort errors                                                   |
 | `test/mtp.test.js`            | Unit tests. `FakeDevice` replays containers and records writes                              |
@@ -58,8 +58,9 @@ Inside `src/mtp-session.js`:
   response phases and checks the transaction ID.
 - `write()`: sends bytes to USB. `src/transfers/data-out.js` frames and chunks
   outbound data before it calls `write()`.
-- `read()` assembles inbound containers. `readData()` and `_readResponse()`
-  share `_readNonEventContainer()` to enforce the event limit.
+- `read()` and `readData()`: queue low-level reads. `_readDirect()` assembles
+  inbound containers. `_readResponse()` and `_readDataPhase()` share
+  `_readNonEventContainer()` to enforce the event limit.
 
 Inside `src/protocol/`:
 
@@ -86,7 +87,8 @@ Inside `src/protocol/`:
 4. **Protect.** Do not weaken these checks: operation queue, container length
    limit, event-block cap, transfer deadline, setup and write timeouts,
    transport health, transaction ID match, non-OK responses, ADB exclusion, MTP
-   string count clamp, phase order, write chunking, partial-write resume and the
+   string count clamp, phase order, write chunking, packet-size alignment,
+   zero-length packets, partial-write resume, upload response scaling and the
    read timeout. A broken or hostile device must cause an error. It must not
    hang and must not desynchronize the stream. Add a hostile-input test when
    parsing or a limit changes: short header, impossible length, wrong

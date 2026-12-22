@@ -52,6 +52,22 @@ function getAlternates(iface) {
 }
 
 /**
+ * Return true when the device exposes a usable MTP interface.
+ * @param {USBDevice|null|undefined} device
+ */
+export function isMtpDevice(device) {
+  return (device?.configurations ?? []).some(configuration =>
+    (configuration.interfaces ?? []).some(iface =>
+      getAlternates(iface).some(
+        alternate =>
+          mtpInterfaceType(alternate) !== null &&
+          bulkEndpointPair(alternate) !== null,
+      ),
+    ),
+  );
+}
+
+/**
  * Find the configuration with the highest-priority MTP interface.
  * @param {USBConfiguration|null|undefined} current
  * @param {readonly USBConfiguration[]} configurations

@@ -20,15 +20,24 @@ import { writeDataContainer, writeDataContainerIterable } from './data-out.js';
 /**
  * @typedef {import('./data-out.js').DataOutput & Pick<
  *   import('../mtp-session.js').default,
- *   'uploadDeadlineMs'|'transferDeadlineMs'|'transactionID'|'transportHealthy'|
- *   'buildContainerPacket'|'_command'|'_executeDirect'|'_executeForDataDirect'|
- *   '_getFileNameDirect'|'_log'|'_readResponse'
+ *   'uploadDeadlineMs'|'transferDeadlineMs'|'readTimeoutMs'|'transactionID'|
+ *   'transportHealthy'|'buildContainerPacket'|'_command'|'_executeDirect'|
+ *   '_executeForDataDirect'|'_getFileNameDirect'|'_log'|'_readResponse'
  * >} UploadSession
  */
 
 const MAX_UPLOAD_PAYLOAD_BYTES = 0xffffffff - CONTAINER_HEADER_BYTES;
-const MAX_FILENAME_LENGTH = 255;
+const MAX_FILENAME_LENGTH = 254;
 const MAX_UPLOAD_NAME_ATTEMPTS = 10;
+const ANSWER_TIMEOUT_STEP_BYTES = 4 * 1024 * 1024;
+const ANSWER_TIMEOUT_STEP_MS = 1000;
+
+function uploadAnswerTimeoutMs(readTimeoutMs, size) {
+  return (
+    readTimeoutMs +
+    Math.ceil(size / ANSWER_TIMEOUT_STEP_BYTES) * ANSWER_TIMEOUT_STEP_MS
+  );
+}
 
 function isAsyncIterable(value) {
   return value != null && typeof value[Symbol.asyncIterator] === 'function';
@@ -57,6 +66,33 @@ function normalizeUploadSource(data, size) {
   }
 
   return { size: totalSize, bytes };
+}
+
+function validateUploadOptions({ onProgress, signal }) {
+  if (onProgress != null && typeof onProgress !== 'function') {
+    throw new TypeError('onProgress must be a function.');
+  }
+  if (
+    signal != null &&
+    (typeof signal.aborted !== 'boolean' ||
+      typeof signal.addEventListener !== 'function' ||
+      typeof signal.removeEventListener !== 'function')
+  ) {
+    throw new TypeError('signal must be an AbortSignal.');
+  }
+}
+
+function createProgressReporter(session, onProgress) {
+  if (onProgress == null) {
+    return undefined;
+  }
+  return sent => {
+    try {
+      onProgress(sent);
+    } catch (error) {
+      session._log('warn', 'upload progress callback failed', { error });
+    }
+  };
 }
 
 function isGeneralError(error) {
@@ -140,6 +176,8 @@ async function uploadFileDirect(session, options) {
   if (typeof filename !== 'string' || filename.length === 0) {
     throw new TypeError('filename must be a non-empty string.');
   }
+  validateUploadOptions({ onProgress, signal });
+  const reportProgress = createProgressReporter(session, onProgress);
 
   const storage = readUint32(storageId, 'storageId');
   const parent = readUint32(parentObjectHandle, 'parentObjectHandle');
@@ -175,7 +213,11 @@ async function uploadFileDirect(session, options) {
     throw createAbortError();
   }
 
-  await sendObject(session, source, { signal, onProgress, uploadDeadline });
+  await sendObject(session, source, {
+    signal,
+    onProgress: reportProgress,
+    uploadDeadline,
+  });
 
   const handle = response.parameters?.[2];
   if (handle) {
@@ -291,12 +333,14 @@ async function sendObject(
 
   let sent;
   let iterator;
+  let dataPhaseStarted = false;
   try {
     uploadTimeLeft(uploadDeadline);
     await session.write(
       session.buildContainerPacket(session._command(CODE.SEND_OBJECT)),
       uploadDeadline,
     );
+    dataPhaseStarted = true;
 
     iterator = source.iterable?.[Symbol.asyncIterator]();
     const container = { code: CODE.SEND_OBJECT.value, transactionID };
@@ -310,7 +354,9 @@ async function sendObject(
           options,
         );
   } catch (error) {
-    session.transportHealthy = false;
+    if (dataPhaseStarted) {
+      session.transportHealthy = false;
+    }
     // An iterator can still be waiting for next() when the upload ends.
     Promise.resolve()
       .then(() => iterator?.return?.())
@@ -326,11 +372,17 @@ async function sendObject(
   }
 
   // The response timeout starts after the last byte, not before the upload.
+  // Devices store large files before they answer, so scale the wait by size.
+  const answerTimeoutMs = uploadAnswerTimeoutMs(
+    session.readTimeoutMs,
+    source.size,
+  );
   const response = await session._readResponse(
     transactionID,
-    Date.now() + session.transferDeadlineMs,
+    Date.now() + Math.max(session.transferDeadlineMs, answerTimeoutMs),
     CODE.SEND_OBJECT.value,
     uploadDeadline,
+    answerTimeoutMs,
   );
   session._log('debug', 'response', {
     code: response.code,

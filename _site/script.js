@@ -26,10 +26,13 @@ const copyLogButton = document.querySelector('#copy-log');
 
 let mtp = null;
 let selectedStorageId = null;
+let loadRequest = 0;
 let folderStack = [{ handle: 0xffffffff, name: 'Storage root' }];
 const storageInfo = new Map();
 const usbSupported = isSupported();
 const logLines = [];
+const DOWNLOAD_URL_REVOKE_MS = 1000;
+const UPLOAD_PROGRESS_INTERVAL_MS = 100;
 
 function logContext(context) {
   if (!context) {
@@ -285,6 +288,7 @@ function updateConnectionState() {
 async function disconnect({ silent = false } = {}) {
   const current = mtp;
   mtp = null;
+  loadRequest += 1;
   setNotice('');
   selectedStorageId = null;
   resetFolders();
@@ -583,7 +587,7 @@ function addRow(object) {
       link.href = url;
       link.download = object.filename;
       link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_REVOKE_MS);
       setNotice(`Downloaded ${object.filename}`);
     } catch (error) {
       setNotice(describeError(error, 'Could not download that file'), 'danger');
@@ -609,7 +613,7 @@ function addRow(object) {
   });
 
   actionGroup.append(rename);
-  if (object.format !== 0x3001) {
+  if (object.format !== OBJECT_FORMAT.ASSOCIATION) {
     actionGroup.append(download);
   }
   actionGroup.append(remove);
@@ -619,6 +623,7 @@ function addRow(object) {
 }
 
 async function loadObjects() {
+  const request = ++loadRequest;
   if (selectedStorageId == null) {
     showEmptyState(
       mtp ? 'No storage is available' : 'No phone connected',
@@ -630,15 +635,19 @@ async function loadObjects() {
     return;
   }
 
+  const session = mtp;
   showEmptyState('Loading files…', 'This can take a moment on a large folder.');
   setFileCount('Loading…', 'warning');
 
   try {
-    const handles = await mtp.getObjectHandles(
+    const handles = await session.getObjectHandles(
       currentStorage(),
       0,
       currentFolder().handle,
     );
+    if (request !== loadRequest) {
+      return;
+    }
     handles.sort((a, b) => b - a);
 
     if (handles.length === 0) {
@@ -652,12 +661,19 @@ async function loadObjects() {
 
     table.replaceChildren();
     for (const handle of handles) {
-      addRow(await mtp.getObjectInfo(handle));
+      const object = await session.getObjectInfo(handle);
+      if (request !== loadRequest) {
+        return;
+      }
+      addRow(object);
     }
     emptyState.hidden = true;
     filesTable.hidden = false;
     setFileCount(itemCount(handles.length), 'success');
   } catch (error) {
+    if (request !== loadRequest) {
+      return;
+    }
     showEmptyState(
       'Could not load files',
       'Try again or reconnect your phone.',
@@ -818,21 +834,30 @@ async function uploadSelectedFile() {
   setUploadLabel('Uploading…');
 
   try {
-    const data = new Uint8Array(await file.arrayBuffer());
+    const data = file.stream();
+    let lastProgressAt = 0;
+    const reportProgress = sent => {
+      const now = Date.now();
+      if (now - lastProgressAt < UPLOAD_PROGRESS_INTERVAL_MS) {
+        return;
+      }
+      lastProgressAt = now;
+      setNotice(
+        `Uploading ${file.name}… ${formatBytes(sent)} of ${formatBytes(
+          file.size,
+        )}`,
+        'warning',
+      );
+    };
     setNotice(`Uploading ${file.name}…`, 'warning');
     const handle = await mtp.uploadFile({
       storageId: currentStorage(),
       parentObjectHandle: currentFolder().handle,
       filename: file.name,
       data,
+      size: file.size,
       format: OBJECT_FORMAT.UNDEFINED,
-      onProgress: sent =>
-        setNotice(
-          `Uploading ${file.name}… ${formatBytes(sent)} of ${formatBytes(
-            data.byteLength,
-          )}`,
-          'warning',
-        ),
+      onProgress: reportProgress,
     });
 
     let uploadedName = file.name;

@@ -147,7 +147,7 @@ const DEFAULT_LOG_LEVEL = 'silent';
 
 function normalizeLogLevel(value) {
   const level = value ?? DEFAULT_LOG_LEVEL;
-  if (!(level in LOG_LEVELS)) {
+  if (!Object.hasOwn(LOG_LEVELS, level)) {
     throw new RangeError(
       `logLevel must be one of ${Object.keys(LOG_LEVELS).join(', ')}.`,
     );
@@ -184,7 +184,7 @@ function toUint8Array(data) {
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 }
 
-const DEFAULT_WRITE_CHUNK_SIZE = 512;
+const DEFAULT_WRITE_CHUNK_SIZE = 16 * 1024;
 
 function positiveInteger(value, fallback, name) {
   if (value == null) {
@@ -252,8 +252,8 @@ function validateObjectName(name) {
  * @property {'silent'|'error'|'warn'|'info'|'debug'} [logLevel] Log threshold.
  *   Default `silent`.
  * @property {MtpLogger} [logger] Custom log sink.
- * @property {number} [writeChunkSize] USB OUT payload chunk size. Default 512.
- * @property {boolean} [sendZeroLengthPacket] End aligned data phases with a ZLP.
+ * @property {number} [writeChunkSize] USB OUT payload chunk size. Default 16384.
+ * @property {boolean} [sendZeroLengthPacket] End aligned data phases with a ZLP. Default true.
  */
 
 /**
@@ -334,7 +334,7 @@ export default class Mtp extends EventTarget {
     if (this.writeChunkSize <= CONTAINER_HEADER_BYTES) {
       throw new RangeError('writeChunkSize must be at least 13 bytes.');
     }
-    this.sendZeroLengthPacket = Boolean(settings.sendZeroLengthPacket);
+    this.sendZeroLengthPacket = Boolean(settings.sendZeroLengthPacket ?? true);
     this.state = 'initializing';
     this.transactionID = 0;
     this.device = device ?? null;
@@ -725,6 +725,7 @@ export default class Mtp extends EventTarget {
     requiredByteCount,
     deadline,
     uploadDeadline = Infinity,
+    idleTimeoutMs = this.readTimeoutMs,
   ) {
     if (!this.usbconfig) {
       throw new Error('The MTP device is not ready.');
@@ -757,8 +758,8 @@ export default class Mtp extends EventTarget {
               this.usbconfig.inEPnum,
               this.usbconfig.inPacketSize,
             ),
-          Math.min(this.readTimeoutMs, remainingCommandTime),
-          remainingCommandTime <= this.readTimeoutMs
+          Math.min(idleTimeoutMs, remainingCommandTime),
+          remainingCommandTime <= idleTimeoutMs
             ? TRANSFER_DEADLINE_MESSAGE
             : READ_IDLE_TIMEOUT_MESSAGE,
           activeUploadDeadline,
@@ -802,7 +803,7 @@ export default class Mtp extends EventTarget {
       // An empty packet is normal while the device is still preparing data,
       // but a device that never answers should not hang the caller forever.
       emptyPacketCount += 1;
-      if (emptyPacketCount * emptyPacketWaitMs >= this.readTimeoutMs) {
+      if (emptyPacketCount * emptyPacketWaitMs >= idleTimeoutMs) {
         this.transportHealthy = false;
         throw new Error(READ_IDLE_TIMEOUT_MESSAGE);
       }
@@ -814,10 +815,15 @@ export default class Mtp extends EventTarget {
 
   /** Read exactly one complete MTP container. */
   async read(deadline = Date.now() + this.transferDeadlineMs, uploadDeadline) {
+    return this._enqueue(() => this._readDirect(deadline, uploadDeadline));
+  }
+
+  async _readDirect(deadline, uploadDeadline, idleTimeoutMs) {
     await this._fillReceiveBuffer(
       CONTAINER_HEADER_BYTES,
       deadline,
       uploadDeadline,
+      idleTimeoutMs,
     );
 
     const containerLength = this._receiveBuffer.readContainerLength();
@@ -834,7 +840,12 @@ export default class Mtp extends EventTarget {
       );
     }
 
-    await this._fillReceiveBuffer(containerLength, deadline, uploadDeadline);
+    await this._fillReceiveBuffer(
+      containerLength,
+      deadline,
+      uploadDeadline,
+      idleTimeoutMs,
+    );
 
     const bytes = this._receiveBuffer.take(containerLength);
     try {
@@ -848,11 +859,15 @@ export default class Mtp extends EventTarget {
     }
   }
 
-  async _readNonEventContainer(deadline, uploadDeadline) {
+  async _readNonEventContainer(deadline, uploadDeadline, idleTimeoutMs) {
     let skippedEvents = 0;
 
     for (;;) {
-      const container = await this.read(deadline, uploadDeadline);
+      const container = await this._readDirect(
+        deadline,
+        uploadDeadline,
+        idleTimeoutMs,
+      );
       if (container.typeValue !== EVENT_BLOCK) {
         return container;
       }
@@ -880,6 +895,12 @@ export default class Mtp extends EventTarget {
     operationCode,
     uploadDeadline,
   ) {
+    return this._enqueue(() =>
+      this._readDataDirect(deadline, operationCode, uploadDeadline),
+    );
+  }
+
+  async _readDataDirect(deadline, operationCode, uploadDeadline) {
     const container = await this._readDataPhase(
       deadline,
       operationCode,
@@ -917,10 +938,12 @@ export default class Mtp extends EventTarget {
     deadline = Date.now() + this.transferDeadlineMs,
     operationCode,
     uploadDeadline,
+    idleTimeoutMs,
   ) {
     const response = await this._readNonEventContainer(
       deadline,
       uploadDeadline,
+      idleTimeoutMs,
     );
     if (response.typeValue !== RESPONSE_BLOCK) {
       this.transportHealthy = false;
@@ -965,7 +988,7 @@ export default class Mtp extends EventTarget {
     }
 
     return this._enqueue(async () => {
-      const container = await this.read(Date.now() + timeout);
+      const container = await this._readDirect(Date.now() + timeout);
       if (container.typeValue !== EVENT_BLOCK) {
         this.transportHealthy = false;
         throw new Error(`Expected an MTP event, received ${container.type}.`);
@@ -1263,6 +1286,9 @@ export default class Mtp extends EventTarget {
         endpoint: this.usbconfig.outEPnum,
         status: result.status,
       });
+      if (result.status === 'stall') {
+        await this._clearHalt('out', this.usbconfig.outEPnum);
+      }
       return false;
     }
 

@@ -1216,6 +1216,7 @@
 	* @typedef {object} DataOutput
 	* @property {number} writeChunkSize
 	* @property {number} uploadSourceTimeoutMs
+	* @property {{outPacketSize?: number}|null} [usbconfig]
 	* @property {(buffer: ArrayBuffer|Uint8Array, uploadDeadline?: number) => Promise<unknown>} write
 	* @property {(length: number, uploadDeadline?: number) => Promise<void>} _endDataPhase
 	*/
@@ -1229,6 +1230,13 @@
 		const header = /* @__PURE__ */ new Uint8Array(12);
 		writeContainerHeader(new DataView(header.buffer), 12 + payloadLength, 2, code, transactionID);
 		return header;
+	}
+	function payloadChunkSize(output) {
+		const packetSize = output.usbconfig?.outPacketSize || 512;
+		const requested = output.writeChunkSize;
+		const aligned = Math.max(packetSize, requested - requested % packetSize);
+		const minimum = Math.ceil(13 / packetSize) * packetSize;
+		return Math.max(aligned, minimum);
 	}
 	/**
 	* Write one data container from a byte buffer.
@@ -1259,31 +1267,72 @@
 	* @param {{iterator: AsyncIterator<Uint8Array>, size: number}} source
 	* @param {UploadStreamOptions} [options]
 	*/
-	async function writeDataContainerIterable(output, { code, transactionID }, { iterator, size }, { signal, onProgress, uploadDeadline } = {}) {
-		let pendingHeader = dataContainerHeader(code, transactionID, size);
-		let bytesSent = 0;
-		for (;;) {
+	async function writeDataContainerIterable(output, { code, transactionID }, { iterator, size }, options = {}) {
+		const { signal, uploadDeadline } = options;
+		const writer = createChunkWriter(output, dataContainerHeader(code, transactionID, size), options);
+		let received = 0;
+		let finished = false;
+		while (received < size) {
 			if (signal?.aborted) throw createAbortError();
 			const { value, done } = await waitForUploadChunk(iterator, signal, output.uploadSourceTimeoutMs, uploadDeadline);
-			if (done) break;
+			if (done) {
+				finished = true;
+				break;
+			}
 			const chunk = normalizeBytes(value);
 			if (chunk.byteLength === 0) continue;
-			if (bytesSent + chunk.byteLength > size) throw new RangeError(`Upload data exceeds the declared size of ${size} bytes.`);
-			bytesSent = await writeDataPayload(output, chunk, {
-				header: pendingHeader,
-				bytesSent,
-				signal,
-				onProgress,
-				uploadDeadline
-			});
-			pendingHeader = void 0;
+			if (received + chunk.byteLength > size) throw new RangeError(`Upload data exceeds the declared size of ${size} bytes.`);
+			await writer.write(chunk);
+			received += chunk.byteLength;
 		}
-		if (pendingHeader) {
-			if (signal?.aborted) throw createAbortError();
-			await output.write(pendingHeader, uploadDeadline);
-		}
+		const bytesSent = await writer.finish();
+		if (!finished && received === size) Promise.resolve().then(() => iterator?.return?.()).catch(() => {});
 		if (bytesSent === size) await output._endDataPhase(12 + size, uploadDeadline);
 		return bytesSent;
+	}
+	function createChunkWriter(output, header, options) {
+		const { signal, onProgress, uploadDeadline } = options;
+		const chunkSize = payloadChunkSize(output);
+		const buffer = new Uint8Array(chunkSize);
+		let buffered = 0;
+		let headerPending = true;
+		let bytesSent = 0;
+		async function flush() {
+			if (signal?.aborted) throw createAbortError();
+			const payload = buffer.subarray(0, buffered);
+			if (headerPending) {
+				const packet = new Uint8Array(12 + buffered);
+				packet.set(header);
+				packet.set(payload, 12);
+				await output.write(packet, uploadDeadline);
+				headerPending = false;
+			} else await output.write(payload, uploadDeadline);
+			bytesSent += buffered;
+			buffered = 0;
+			onProgress?.(bytesSent);
+		}
+		return {
+			async write(chunk) {
+				let offset = 0;
+				while (offset < chunk.byteLength) {
+					const limit = headerPending ? chunkSize - 12 : chunkSize;
+					const count = Math.min(limit - buffered, chunk.byteLength - offset);
+					buffer.set(chunk.subarray(offset, offset + count), buffered);
+					buffered += count;
+					offset += count;
+					if (buffered === limit) await flush();
+				}
+			},
+			async finish() {
+				if (buffered > 0) await flush();
+				else if (headerPending) {
+					if (signal?.aborted) throw createAbortError();
+					await output.write(header, uploadDeadline);
+					headerPending = false;
+				}
+				return bytesSent;
+			}
+		};
 	}
 	/**
 	* @param {DataOutput} output
@@ -1292,8 +1341,9 @@
 	*/
 	async function writeDataPayload(output, payload, { header, bytesSent = 0, signal, onProgress, uploadDeadline }) {
 		let offset = 0;
+		const chunkSize = payloadChunkSize(output);
 		if (header) {
-			const firstPayloadLength = Math.min(payload.byteLength, output.writeChunkSize - 12);
+			const firstPayloadLength = Math.min(payload.byteLength, chunkSize - 12);
 			const firstPacket = new Uint8Array(12 + firstPayloadLength);
 			firstPacket.set(header);
 			firstPacket.set(payload.subarray(0, firstPayloadLength), 12);
@@ -1303,7 +1353,7 @@
 		}
 		while (offset < payload.byteLength) {
 			if (signal?.aborted) throw createAbortError();
-			const chunkEnd = Math.min(offset + output.writeChunkSize, payload.byteLength);
+			const chunkEnd = Math.min(offset + chunkSize, payload.byteLength);
 			await output.write(payload.subarray(offset, chunkEnd), uploadDeadline);
 			offset = chunkEnd;
 			onProgress?.(bytesSent + offset);
@@ -1330,14 +1380,19 @@
 	/**
 	* @typedef {import('./data-out.js').DataOutput & Pick<
 	*   import('../mtp-session.js').default,
-	*   'uploadDeadlineMs'|'transferDeadlineMs'|'transactionID'|'transportHealthy'|
-	*   'buildContainerPacket'|'_command'|'_executeDirect'|'_executeForDataDirect'|
-	*   '_getFileNameDirect'|'_log'|'_readResponse'
+	*   'uploadDeadlineMs'|'transferDeadlineMs'|'readTimeoutMs'|'transactionID'|
+	*   'transportHealthy'|'buildContainerPacket'|'_command'|'_executeDirect'|
+	*   '_executeForDataDirect'|'_getFileNameDirect'|'_log'|'_readResponse'
 	* >} UploadSession
 	*/
 	var MAX_UPLOAD_PAYLOAD_BYTES = 0xfffffff3;
-	var MAX_FILENAME_LENGTH = 255;
+	var MAX_FILENAME_LENGTH = 254;
 	var MAX_UPLOAD_NAME_ATTEMPTS = 10;
+	var ANSWER_TIMEOUT_STEP_BYTES = 4194304;
+	var ANSWER_TIMEOUT_STEP_MS = 1e3;
+	function uploadAnswerTimeoutMs(readTimeoutMs, size) {
+		return readTimeoutMs + Math.ceil(size / ANSWER_TIMEOUT_STEP_BYTES) * ANSWER_TIMEOUT_STEP_MS;
+	}
 	function isAsyncIterable(value) {
 		return value != null && typeof value[Symbol.asyncIterator] === "function";
 	}
@@ -1359,6 +1414,20 @@
 		return {
 			size: totalSize,
 			bytes
+		};
+	}
+	function validateUploadOptions({ onProgress, signal }) {
+		if (onProgress != null && typeof onProgress !== "function") throw new TypeError("onProgress must be a function.");
+		if (signal != null && (typeof signal.aborted !== "boolean" || typeof signal.addEventListener !== "function" || typeof signal.removeEventListener !== "function")) throw new TypeError("signal must be an AbortSignal.");
+	}
+	function createProgressReporter(session, onProgress) {
+		if (onProgress == null) return;
+		return (sent) => {
+			try {
+				onProgress(sent);
+			} catch (error) {
+				session._log("warn", "upload progress callback failed", { error });
+			}
 		};
 	}
 	function isGeneralError(error) {
@@ -1416,6 +1485,11 @@
 		const uploadDeadline = Date.now() + session.uploadDeadlineMs;
 		const { storageId, parentObjectHandle, filename, data, size, onProgress, signal, format = OBJECT_FORMAT.UNDEFINED, dateCreated, dateModified } = options;
 		if (typeof filename !== "string" || filename.length === 0) throw new TypeError("filename must be a non-empty string.");
+		validateUploadOptions({
+			onProgress,
+			signal
+		});
+		const reportProgress = createProgressReporter(session, onProgress);
 		const storage = readUint32(storageId, "storageId");
 		const parent = readUint32(parentObjectHandle, "parentObjectHandle");
 		const objectFormat = readUint16(format, "format");
@@ -1439,7 +1513,7 @@
 		if (signal?.aborted) throw createAbortError();
 		await sendObject(session, source, {
 			signal,
-			onProgress,
+			onProgress: reportProgress,
 			uploadDeadline
 		});
 		const handle = response.parameters?.[2];
@@ -1525,9 +1599,11 @@
 		});
 		let sent;
 		let iterator;
+		let dataPhaseStarted = false;
 		try {
 			uploadTimeLeft(uploadDeadline);
 			await session.write(session.buildContainerPacket(session._command(CODE.SEND_OBJECT)), uploadDeadline);
+			dataPhaseStarted = true;
 			iterator = source.iterable?.[Symbol.asyncIterator]();
 			const container = {
 				code: CODE.SEND_OBJECT.value,
@@ -1543,7 +1619,7 @@
 				size: source.size
 			}, options);
 		} catch (error) {
-			session.transportHealthy = false;
+			if (dataPhaseStarted) session.transportHealthy = false;
 			Promise.resolve().then(() => iterator?.return?.()).catch(() => {});
 			throw error;
 		}
@@ -1551,7 +1627,8 @@
 			session.transportHealthy = false;
 			throw new Error(`Upload ended after ${sent} bytes; expected ${source.size} bytes.`);
 		}
-		const response = await session._readResponse(transactionID, Date.now() + session.transferDeadlineMs, CODE.SEND_OBJECT.value, uploadDeadline);
+		const answerTimeoutMs = uploadAnswerTimeoutMs(session.readTimeoutMs, source.size);
+		const response = await session._readResponse(transactionID, Date.now() + Math.max(session.transferDeadlineMs, answerTimeoutMs), CODE.SEND_OBJECT.value, uploadDeadline, answerTimeoutMs);
 		session._log("debug", "response", {
 			code: response.code,
 			codeValue: response.codeValue,
@@ -1828,7 +1905,7 @@
 	var DEFAULT_LOG_LEVEL = "silent";
 	function normalizeLogLevel(value) {
 		const level = value ?? DEFAULT_LOG_LEVEL;
-		if (!(level in LOG_LEVELS)) throw new RangeError(`logLevel must be one of ${Object.keys(LOG_LEVELS).join(", ")}.`);
+		if (!Object.hasOwn(LOG_LEVELS, level)) throw new RangeError(`logLevel must be one of ${Object.keys(LOG_LEVELS).join(", ")}.`);
 		return level;
 	}
 	function createLogger(custom) {
@@ -1851,7 +1928,7 @@
 		if (data instanceof Uint8Array) return data;
 		return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 	}
-	var DEFAULT_WRITE_CHUNK_SIZE = 512;
+	var DEFAULT_WRITE_CHUNK_SIZE = 16384;
 	function positiveInteger(value, fallback, name) {
 		if (value == null) return fallback;
 		if (!Number.isInteger(value) || value < 1) throw new RangeError(`${name} must be a positive integer.`);
@@ -1901,8 +1978,8 @@
 	* @property {'silent'|'error'|'warn'|'info'|'debug'} [logLevel] Log threshold.
 	*   Default `silent`.
 	* @property {MtpLogger} [logger] Custom log sink.
-	* @property {number} [writeChunkSize] USB OUT payload chunk size. Default 512.
-	* @property {boolean} [sendZeroLengthPacket] End aligned data phases with a ZLP.
+	* @property {number} [writeChunkSize] USB OUT payload chunk size. Default 16384.
+	* @property {boolean} [sendZeroLengthPacket] End aligned data phases with a ZLP. Default true.
 	*/
 	/**
 	* @typedef {object} DownloadStreamOptions
@@ -1942,7 +2019,7 @@
 			this.logger = createLogger(settings.logger);
 			this.writeChunkSize = positiveInteger(settings.writeChunkSize, DEFAULT_WRITE_CHUNK_SIZE, "writeChunkSize");
 			if (this.writeChunkSize <= 12) throw new RangeError("writeChunkSize must be at least 13 bytes.");
-			this.sendZeroLengthPacket = Boolean(settings.sendZeroLengthPacket);
+			this.sendZeroLengthPacket = Boolean(settings.sendZeroLengthPacket ?? true);
 			this.state = "initializing";
 			this.transactionID = 0;
 			this.device = device ?? null;
@@ -2150,7 +2227,7 @@
 		_clearReceiveBuffer() {
 			this._receiveBuffer.clear();
 		}
-		async _fillReceiveBuffer(requiredByteCount, deadline, uploadDeadline = 1e400) {
+		async _fillReceiveBuffer(requiredByteCount, deadline, uploadDeadline = 1e400, idleTimeoutMs = this.readTimeoutMs) {
 			if (!this.usbconfig) throw new Error("The MTP device is not ready.");
 			const emptyPacketWaitMs = 10;
 			const uploadLimitsRead = uploadDeadline <= deadline;
@@ -2171,7 +2248,7 @@
 				}
 				let result;
 				try {
-					result = await withUploadDeadline(() => this.device.transferIn(this.usbconfig.inEPnum, this.usbconfig.inPacketSize), Math.min(this.readTimeoutMs, remainingCommandTime), remainingCommandTime <= this.readTimeoutMs ? TRANSFER_DEADLINE_MESSAGE : READ_IDLE_TIMEOUT_MESSAGE, activeUploadDeadline);
+					result = await withUploadDeadline(() => this.device.transferIn(this.usbconfig.inEPnum, this.usbconfig.inPacketSize), Math.min(idleTimeoutMs, remainingCommandTime), remainingCommandTime <= idleTimeoutMs ? TRANSFER_DEADLINE_MESSAGE : READ_IDLE_TIMEOUT_MESSAGE, activeUploadDeadline);
 					if (Date.now() >= commandDeadline) throw new Error(TRANSFER_DEADLINE_MESSAGE);
 				} catch (error) {
 					this.transportHealthy = false;
@@ -2202,7 +2279,7 @@
 					continue;
 				}
 				emptyPacketCount += 1;
-				if (emptyPacketCount * emptyPacketWaitMs >= this.readTimeoutMs) {
+				if (emptyPacketCount * emptyPacketWaitMs >= idleTimeoutMs) {
 					this.transportHealthy = false;
 					throw new Error(READ_IDLE_TIMEOUT_MESSAGE);
 				}
@@ -2211,7 +2288,10 @@
 		}
 		/** Read exactly one complete MTP container. */
 		async read(deadline = Date.now() + this.transferDeadlineMs, uploadDeadline) {
-			await this._fillReceiveBuffer(12, deadline, uploadDeadline);
+			return this._enqueue(() => this._readDirect(deadline, uploadDeadline));
+		}
+		async _readDirect(deadline, uploadDeadline, idleTimeoutMs) {
+			await this._fillReceiveBuffer(12, deadline, uploadDeadline, idleTimeoutMs);
 			const containerLength = this._receiveBuffer.readContainerLength();
 			if (containerLength < 12) {
 				this.transportHealthy = false;
@@ -2221,7 +2301,7 @@
 				this.transportHealthy = false;
 				throw new RangeError(`MTP container length ${containerLength} exceeds the limit of ${this.maxContainerLength} bytes.`);
 			}
-			await this._fillReceiveBuffer(containerLength, deadline, uploadDeadline);
+			await this._fillReceiveBuffer(containerLength, deadline, uploadDeadline, idleTimeoutMs);
 			const bytes = this._receiveBuffer.take(containerLength);
 			try {
 				return parseContainerPacket(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), containerLength);
@@ -2230,10 +2310,10 @@
 				throw error;
 			}
 		}
-		async _readNonEventContainer(deadline, uploadDeadline) {
+		async _readNonEventContainer(deadline, uploadDeadline, idleTimeoutMs) {
 			let skippedEvents = 0;
 			for (;;) {
-				const container = await this.read(deadline, uploadDeadline);
+				const container = await this._readDirect(deadline, uploadDeadline, idleTimeoutMs);
 				if (container.typeValue !== 4) return container;
 				skippedEvents += 1;
 				if (skippedEvents > this.maxEventBlocks) {
@@ -2250,6 +2330,9 @@
 		* OK response is returned to the caller as the whole result.
 		*/
 		async readData(deadline = Date.now() + this.transferDeadlineMs, operationCode, uploadDeadline) {
+			return this._enqueue(() => this._readDataDirect(deadline, operationCode, uploadDeadline));
+		}
+		async _readDataDirect(deadline, operationCode, uploadDeadline) {
 			const container = await this._readDataPhase(deadline, operationCode, uploadDeadline);
 			if (container.typeValue === 3 && container.codeValue !== CODE.OK.value) throw new MtpResponseError(container, operationCode);
 			return container;
@@ -2260,8 +2343,8 @@
 			this.transportHealthy = false;
 			throw new Error(`Unexpected MTP container${operationLabel(operationCode)}: ${container.type}`);
 		}
-		async _readResponse(transactionID, deadline = Date.now() + this.transferDeadlineMs, operationCode, uploadDeadline) {
-			const response = await this._readNonEventContainer(deadline, uploadDeadline);
+		async _readResponse(transactionID, deadline = Date.now() + this.transferDeadlineMs, operationCode, uploadDeadline, idleTimeoutMs) {
+			const response = await this._readNonEventContainer(deadline, uploadDeadline, idleTimeoutMs);
 			if (response.typeValue !== 3) {
 				this.transportHealthy = false;
 				throw new Error(`Expected a response block, received ${response.type}${operationLabel(operationCode)}.`);
@@ -2285,7 +2368,7 @@
 				return this.#interruptEvents.wait(this._interruptInEndpointNumber, timeout);
 			}
 			return this._enqueue(async () => {
-				const container = await this.read(Date.now() + timeout);
+				const container = await this._readDirect(Date.now() + timeout);
 				if (container.typeValue !== 4) {
 					this.transportHealthy = false;
 					throw new Error(`Expected an MTP event, received ${container.type}.`);
@@ -2464,6 +2547,7 @@
 					endpoint: this.usbconfig.outEPnum,
 					status: result.status
 				});
+				if (result.status === "stall") await this._clearHalt("out", this.usbconfig.outEPnum);
 				return false;
 			}
 			this._log("debug", "zero-length packet sent", { endpoint: this.usbconfig.outEPnum });
@@ -3175,6 +3259,7 @@
 	var copyLogButton = document.querySelector("#copy-log");
 	var mtp = null;
 	var selectedStorageId = null;
+	var loadRequest = 0;
 	var folderStack = [{
 		handle: 0xffffffff,
 		name: "Storage root"
@@ -3182,6 +3267,8 @@
 	var storageInfo = /* @__PURE__ */ new Map();
 	var usbSupported = isSupported();
 	var logLines = [];
+	var DOWNLOAD_URL_REVOKE_MS = 1e3;
+	var UPLOAD_PROGRESS_INTERVAL_MS = 100;
 	function logContext(context) {
 		if (!context) return "";
 		if (context.error instanceof Error) return ` ${context.error.name}: ${context.error.message}`;
@@ -3365,6 +3452,7 @@
 	async function disconnect({ silent = false } = {}) {
 		const current = mtp;
 		mtp = null;
+		loadRequest += 1;
 		setNotice("");
 		selectedStorageId = null;
 		resetFolders();
@@ -3573,7 +3661,7 @@
 				link.href = url;
 				link.download = object.filename;
 				link.click();
-				setTimeout(() => URL.revokeObjectURL(url), 0);
+				setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_REVOKE_MS);
 				setNotice(`Downloaded ${object.filename}`);
 			} catch (error) {
 				setNotice(describeError(error, "Could not download that file"), "danger");
@@ -3597,22 +3685,25 @@
 			}
 		});
 		actionGroup.append(rename);
-		if (object.format !== 12289) actionGroup.append(download);
+		if (object.format !== OBJECT_FORMAT.ASSOCIATION) actionGroup.append(download);
 		actionGroup.append(remove);
 		actions.append(actionGroup);
 		row.append(name, size, actions);
 		table.append(row);
 	}
 	async function loadObjects() {
+		const request = ++loadRequest;
 		if (selectedStorageId == null) {
 			showEmptyState(mtp ? "No storage is available" : "No phone connected", mtp ? "Unlock your phone and allow file access." : "Connect your phone to browse its files.");
 			setFileCount("No items", "neutral");
 			return;
 		}
+		const session = mtp;
 		showEmptyState("Loading files…", "This can take a moment on a large folder.");
 		setFileCount("Loading…", "warning");
 		try {
-			const handles = await mtp.getObjectHandles(currentStorage(), 0, currentFolder().handle);
+			const handles = await session.getObjectHandles(currentStorage(), 0, currentFolder().handle);
+			if (request !== loadRequest) return;
 			handles.sort((a, b) => b - a);
 			if (handles.length === 0) {
 				showEmptyState("This folder is empty", "Upload a file to add it to this folder.");
@@ -3620,11 +3711,16 @@
 				return;
 			}
 			table.replaceChildren();
-			for (const handle of handles) addRow(await mtp.getObjectInfo(handle));
+			for (const handle of handles) {
+				const object = await session.getObjectInfo(handle);
+				if (request !== loadRequest) return;
+				addRow(object);
+			}
 			emptyState.hidden = true;
 			filesTable.hidden = false;
 			setFileCount(itemCount(handles.length), "success");
 		} catch (error) {
+			if (request !== loadRequest) return;
 			showEmptyState("Could not load files", "Try again or reconnect your phone.");
 			setFileCount("No items", "neutral");
 			throw error;
@@ -3733,15 +3829,23 @@
 		uploadButton.setAttribute("aria-busy", "true");
 		setUploadLabel("Uploading…");
 		try {
-			const data = new Uint8Array(await file.arrayBuffer());
+			const data = file.stream();
+			let lastProgressAt = 0;
+			const reportProgress = (sent) => {
+				const now = Date.now();
+				if (now - lastProgressAt < UPLOAD_PROGRESS_INTERVAL_MS) return;
+				lastProgressAt = now;
+				setNotice(`Uploading ${file.name}… ${formatBytes(sent)} of ${formatBytes(file.size)}`, "warning");
+			};
 			setNotice(`Uploading ${file.name}…`, "warning");
 			const handle = await mtp.uploadFile({
 				storageId: currentStorage(),
 				parentObjectHandle: currentFolder().handle,
 				filename: file.name,
 				data,
+				size: file.size,
 				format: OBJECT_FORMAT.UNDEFINED,
-				onProgress: (sent) => setNotice(`Uploading ${file.name}… ${formatBytes(sent)} of ${formatBytes(data.byteLength)}`, "warning")
+				onProgress: reportProgress
 			});
 			let uploadedName = file.name;
 			try {
