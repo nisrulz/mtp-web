@@ -26,6 +26,7 @@ const copyLogButton = document.querySelector('#copy-log');
 
 let mtp = null;
 let selectedStorageId = null;
+let loadRequest = 0;
 let folderStack = [{ handle: 0xffffffff, name: 'Storage root' }];
 const storageInfo = new Map();
 const usbSupported = isSupported();
@@ -285,6 +286,7 @@ function updateConnectionState() {
 async function disconnect({ silent = false } = {}) {
   const current = mtp;
   mtp = null;
+  loadRequest += 1;
   setNotice('');
   selectedStorageId = null;
   resetFolders();
@@ -609,7 +611,7 @@ function addRow(object) {
   });
 
   actionGroup.append(rename);
-  if (object.format !== 0x3001) {
+  if (object.format !== OBJECT_FORMAT.ASSOCIATION) {
     actionGroup.append(download);
   }
   actionGroup.append(remove);
@@ -619,6 +621,7 @@ function addRow(object) {
 }
 
 async function loadObjects() {
+  const request = ++loadRequest;
   if (selectedStorageId == null) {
     showEmptyState(
       mtp ? 'No storage is available' : 'No phone connected',
@@ -630,15 +633,19 @@ async function loadObjects() {
     return;
   }
 
+  const session = mtp;
   showEmptyState('Loading files…', 'This can take a moment on a large folder.');
   setFileCount('Loading…', 'warning');
 
   try {
-    const handles = await mtp.getObjectHandles(
+    const handles = await session.getObjectHandles(
       currentStorage(),
       0,
       currentFolder().handle,
     );
+    if (request !== loadRequest) {
+      return;
+    }
     handles.sort((a, b) => b - a);
 
     if (handles.length === 0) {
@@ -652,12 +659,19 @@ async function loadObjects() {
 
     table.replaceChildren();
     for (const handle of handles) {
-      addRow(await mtp.getObjectInfo(handle));
+      const object = await session.getObjectInfo(handle);
+      if (request !== loadRequest) {
+        return;
+      }
+      addRow(object);
     }
     emptyState.hidden = true;
     filesTable.hidden = false;
     setFileCount(itemCount(handles.length), 'success');
   } catch (error) {
+    if (request !== loadRequest) {
+      return;
+    }
     showEmptyState(
       'Could not load files',
       'Try again or reconnect your phone.',

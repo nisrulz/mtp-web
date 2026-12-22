@@ -1336,7 +1336,7 @@
 	* >} UploadSession
 	*/
 	var MAX_UPLOAD_PAYLOAD_BYTES = 0xfffffff3;
-	var MAX_FILENAME_LENGTH = 255;
+	var MAX_FILENAME_LENGTH = 254;
 	var MAX_UPLOAD_NAME_ATTEMPTS = 10;
 	function isAsyncIterable(value) {
 		return value != null && typeof value[Symbol.asyncIterator] === "function";
@@ -1828,7 +1828,7 @@
 	var DEFAULT_LOG_LEVEL = "silent";
 	function normalizeLogLevel(value) {
 		const level = value ?? DEFAULT_LOG_LEVEL;
-		if (!(level in LOG_LEVELS)) throw new RangeError(`logLevel must be one of ${Object.keys(LOG_LEVELS).join(", ")}.`);
+		if (!Object.hasOwn(LOG_LEVELS, level)) throw new RangeError(`logLevel must be one of ${Object.keys(LOG_LEVELS).join(", ")}.`);
 		return level;
 	}
 	function createLogger(custom) {
@@ -2464,6 +2464,7 @@
 					endpoint: this.usbconfig.outEPnum,
 					status: result.status
 				});
+				if (result.status === "stall") await this._clearHalt("out", this.usbconfig.outEPnum);
 				return false;
 			}
 			this._log("debug", "zero-length packet sent", { endpoint: this.usbconfig.outEPnum });
@@ -3175,6 +3176,7 @@
 	var copyLogButton = document.querySelector("#copy-log");
 	var mtp = null;
 	var selectedStorageId = null;
+	var loadRequest = 0;
 	var folderStack = [{
 		handle: 0xffffffff,
 		name: "Storage root"
@@ -3365,6 +3367,7 @@
 	async function disconnect({ silent = false } = {}) {
 		const current = mtp;
 		mtp = null;
+		loadRequest += 1;
 		setNotice("");
 		selectedStorageId = null;
 		resetFolders();
@@ -3597,22 +3600,25 @@
 			}
 		});
 		actionGroup.append(rename);
-		if (object.format !== 12289) actionGroup.append(download);
+		if (object.format !== OBJECT_FORMAT.ASSOCIATION) actionGroup.append(download);
 		actionGroup.append(remove);
 		actions.append(actionGroup);
 		row.append(name, size, actions);
 		table.append(row);
 	}
 	async function loadObjects() {
+		const request = ++loadRequest;
 		if (selectedStorageId == null) {
 			showEmptyState(mtp ? "No storage is available" : "No phone connected", mtp ? "Unlock your phone and allow file access." : "Connect your phone to browse its files.");
 			setFileCount("No items", "neutral");
 			return;
 		}
+		const session = mtp;
 		showEmptyState("Loading files…", "This can take a moment on a large folder.");
 		setFileCount("Loading…", "warning");
 		try {
-			const handles = await mtp.getObjectHandles(currentStorage(), 0, currentFolder().handle);
+			const handles = await session.getObjectHandles(currentStorage(), 0, currentFolder().handle);
+			if (request !== loadRequest) return;
 			handles.sort((a, b) => b - a);
 			if (handles.length === 0) {
 				showEmptyState("This folder is empty", "Upload a file to add it to this folder.");
@@ -3620,11 +3626,16 @@
 				return;
 			}
 			table.replaceChildren();
-			for (const handle of handles) addRow(await mtp.getObjectInfo(handle));
+			for (const handle of handles) {
+				const object = await session.getObjectInfo(handle);
+				if (request !== loadRequest) return;
+				addRow(object);
+			}
 			emptyState.hidden = true;
 			filesTable.hidden = false;
 			setFileCount(itemCount(handles.length), "success");
 		} catch (error) {
+			if (request !== loadRequest) return;
 			showEmptyState("Could not load files", "Try again or reconnect your phone.");
 			setFileCount("No items", "neutral");
 			throw error;
