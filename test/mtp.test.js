@@ -1713,6 +1713,38 @@ test('a rejected zero-length packet does not mask the upload response', async ()
   assert.equal(mtp.isTransportHealthy(), true);
 });
 
+test('a stalled zero-length packet clears the OUT halt', async () => {
+  const { mtp, device } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      response(OK, 1, [0x00010001, 0xffffffff, 77]),
+      response(OK, 2),
+    ]),
+    { sendZeroLengthPacket: true },
+  );
+  const transferOut = device.transferOut.bind(device);
+  device.transferOut = async (endpoint, buffer) => {
+    if (buffer.byteLength === 0) {
+      return { status: 'stall', bytesWritten: 0 };
+    }
+    return transferOut(endpoint, buffer);
+  };
+
+  const handle = await mtp.uploadFile({
+    storageId: 0x00010001,
+    parentObjectHandle: 0xffffffff,
+    filename: 'stall-zlp.bin',
+    data: new Uint8Array(500),
+  });
+
+  assert.equal(handle, 77);
+  assert.deepEqual(device.clearedHalt, {
+    direction: 'out',
+    endpointNumber: 2,
+  });
+  assert.equal(mtp.isTransportHealthy(), true);
+});
+
 test('logger receives command and response events until it is silenced', async () => {
   const entries = [];
   const logger = {

@@ -1263,6 +1263,9 @@ export default class Mtp extends EventTarget {
         endpoint: this.usbconfig.outEPnum,
         status: result.status,
       });
+      if (result.status === 'stall') {
+        await this._clearHalt('out', this.usbconfig.outEPnum);
+      }
       return false;
     }
 
