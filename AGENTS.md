@@ -87,7 +87,8 @@ Inside `src/protocol/`:
 4. **Protect.** Do not weaken these checks: operation queue, container length
    limit, event-block cap, transfer deadline, setup and write timeouts,
    transport health, transaction ID match, non-OK responses, ADB exclusion, MTP
-   string count clamp, phase order, write chunking, partial-write resume and the
+   string count clamp, phase order, write chunking, packet-size alignment,
+   zero-length packets, partial-write resume, upload response scaling and the
    read timeout. A broken or hostile device must cause an error. It must not
    hang and must not desynchronize the stream. Add a hostile-input test when
    parsing or a limit changes: short header, impossible length, wrong

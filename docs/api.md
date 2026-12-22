@@ -33,8 +33,8 @@ const mtp = new Mtp(vendorId, productId, device, options);
 | `maxEventBlocks`        | `number`  | `100`       | Maximum consecutive event blocks before the command fails.                    |
 | `logLevel`              | `string`  | `'silent'`  | `silent`, `error`, `warn`, `info` or `debug`. Logging is off by default.      |
 | `logger`                | `object`  | `console`   | Custom `debug`, `info`, `warn` and `error` functions.                         |
-| `writeChunkSize`        | `number`  | `512`       | USB OUT payload chunk size. Use `512` for the widest device compatibility.    |
-| `sendZeroLengthPacket`  | `boolean` | `false`     | Send a zero-length packet when a data phase ends on a packet boundary.        |
+| `writeChunkSize`        | `number`  | `16384`     | USB OUT payload chunk size. Chunks align to the endpoint packet size.         |
+| `sendZeroLengthPacket`  | `boolean` | `true`      | Send a zero-length packet when a data phase ends on a packet boundary.        |
 
 An invalid limit or `logLevel` throws `RangeError`.
 
@@ -273,11 +273,15 @@ The maximum object size is 4294967283 bytes (`0xfffffff3`). The object and its
 `uploadFile()` rejects larger objects before sending metadata.
 
 The method sends the data-container header and the first payload bytes in one
-USB transfer. It writes 512-byte OUT chunks by default. Set `writeChunkSize` to
-change the chunk size. Some devices need a zero-length packet at an aligned
-boundary; set `sendZeroLengthPacket: true` for those devices.
+USB transfer. It writes 16 KiB OUT chunks by default and aligns chunks to the
+endpoint packet size. Set `writeChunkSize` to change the chunk size. The method
+sends a zero-length packet when a data phase ends on a packet boundary. Set
+`sendZeroLengthPacket: false` to disable that packet.
 
 The method calls `onProgress(sent)` after each chunk with the total bytes sent.
+If `onProgress` throws, the library logs a warning and continues the upload. A
+streaming source stops after it yields `size` bytes. A short source rejects and
+marks the transport unhealthy.
 
 If the folder already contains the file name, the device rejects
 `SendObjectInfo` with `GeneralError`. The method retries with `name (2).ext`,
@@ -289,6 +293,10 @@ stop cleanly after the data phase starts. An abort at that point marks the
 transport unhealthy. The method waits up to `uploadSourceTimeoutMs` for each
 source chunk. The default is 30000 milliseconds. A timeout after `SendObject`
 starts also marks the transport unhealthy.
+
+After the last byte, the device gets a response wait of `readTimeoutMs` plus
+1 second per 4 MiB of the file. The wait uses at least `transferDeadlineMs` and
+is bounded by `uploadDeadlineMs`.
 
 `uploadDeadlineMs` starts when the upload leaves the command queue. It covers
 the metadata, data, response and any handle lookup. If it expires during an

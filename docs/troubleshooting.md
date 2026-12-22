@@ -59,7 +59,8 @@ before the next command.
 
 The device accepts the command and stops answering. This problem occurs with a
 busy or stopped device. Unplug the device, connect it again, and run the command
-again. The read timeout is 30 seconds of idle time.
+again. The read timeout is 30 seconds of idle time. After an upload's last byte,
+the wait scales with the file size: 30 seconds plus 1 second per 4 MiB.
 
 ## `The MTP transport is out of sync after a failed transfer`
 
@@ -183,11 +184,10 @@ recovery steps above.
 ## An upload stalls after the last byte
 
 Some devices wait for the end of the USB transfer instead of the MTP container
-length. Set `sendZeroLengthPacket: true` to send a zero-length packet when the
-data container length is a multiple of the endpoint packet size. This packet
-ends the data phase. If the upload still stalls, the device may be busy. Call
-`recover()` and try again. Do not change the file size to work around the
-problem.
+length. By default, the library sends a zero-length packet when the data
+container length is a multiple of the endpoint packet size. This packet ends the
+data phase. If the upload still stalls, the device may be busy. Call `recover()`
+and try again. Do not change the file size to work around the problem.
 
 ## `OperationNotSupported` from a property or control command
 
@@ -209,12 +209,13 @@ when the device is expected to send an event.
 
 The phone's bulk OUT endpoint stopped accepting bytes. The library sends the
 data-container header and the first payload bytes in one transfer and uses
-512-byte chunks. Set `writeTimeoutMs` to a larger value if the phone pauses
-while it accepts upload data. A write timeout clears the OUT halt and marks the
-transport unhealthy. The library limits halt cleanup to 15 seconds. A cleanup
-timeout does not replace the original write error. After a timeout, call
-`resetUsbDevice()`, unplug the USB cable, reconnect the phone and connect again.
-Enable `logLevel: 'debug'` to see the last successful USB write and MTP command.
+16 KiB chunks aligned to the endpoint packet size. Set `writeTimeoutMs` to a
+larger value if the phone pauses while it accepts upload data. A write timeout
+clears the OUT halt and marks the transport unhealthy. The library limits halt
+cleanup to 15 seconds. A cleanup timeout does not replace the original write
+error. After a timeout, call `resetUsbDevice()`, unplug the USB cable, reconnect
+the phone and connect again. Enable `logLevel: 'debug'` to see the last
+successful USB write and MTP command.
 
 ## The phone stays stuck after a failed upload
 

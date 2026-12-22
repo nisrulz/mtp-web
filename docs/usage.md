@@ -220,9 +220,17 @@ await mtp.deleteObject(handle);
 Ask the user before you delete.
 
 The upload sends the data-container header and the first payload bytes in one
-USB transfer. It uses 512-byte OUT chunks by default. Set `writeChunkSize` to
-change the chunk size. Some devices need a zero-length packet at an aligned
-boundary; set `sendZeroLengthPacket: true` for those devices.
+USB transfer. It uses 16 KiB OUT chunks by default and aligns chunks to the
+endpoint packet size. Set `writeChunkSize` to change the chunk size. The library
+sends a zero-length packet when a data phase ends on a packet boundary. Set
+`sendZeroLengthPacket: false` to disable that packet.
+
+If `onProgress` throws, the library logs a warning and continues the upload.
+A streaming source stops after it yields `size` bytes.
+
+After the last byte, the device gets a response wait of `readTimeoutMs` plus
+1 second per 4 MiB of the file. The wait uses at least `transferDeadlineMs` and
+is bounded by `uploadDeadlineMs`.
 
 If the folder already contains the file name, the device rejects
 `SendObjectInfo` with `GeneralError`. `uploadFile()` retries with
