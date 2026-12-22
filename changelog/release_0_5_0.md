@@ -64,6 +64,7 @@ Hardens uploads for large files and improves device detection and demo behavior.
 
 - `make check` passed with 244 automated tests.
 - `make audit` passed with no audit suggestions.
+- `make pack` listed the 21-file tarball for version 0.5.0.
 - Physical-device E2E and hardware smoke tests were not run for this release.
 
 ## Install
