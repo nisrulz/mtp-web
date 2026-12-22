@@ -94,6 +94,38 @@ test('the hardware smoke test uses the Node entry', async () => {
   assert.doesNotMatch(source, /from\s+['"]\.\.\/src\/mtp\.js['"]/);
 });
 
+test('the demo and hardware tools keep the hardened paths', async () => {
+  const demo = await readFile(
+    new URL('../_site/script.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(demo, /file\.stream\(\)/);
+  assert.match(demo, /size:\s*file\.size/);
+  assert.match(demo, /UPLOAD_PROGRESS_INTERVAL_MS/);
+  assert.match(demo, /loadRequest/);
+  assert.match(demo, /DOWNLOAD_URL_REVOKE_MS/);
+  assert.match(demo, /OBJECT_FORMAT\.ASSOCIATION/);
+
+  const manual = await readFile(
+    new URL('../scripts/manual-test.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(manual, /isMtpDevice/);
+  assert.match(manual, /process\.exitCode = 1/);
+
+  const detect = await readFile(
+    new URL('../e2e/detect-device.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(detect, /isMtpDevice/);
+
+  const server = await readFile(
+    new URL('../scripts/serve-demo.js', import.meta.url),
+    'utf8',
+  );
+  assert.match(server, /signal \? 1 : 0/);
+});
+
 test('Vite builds a browser import without the native usb module', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mtp-web-vite-'));
 
