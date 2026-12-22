@@ -4,17 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { usb } from 'usb';
 
-const USB_CLASS_STILL_IMAGE = 0x06;
-
-function hasMtpInterface(device) {
-  return (device.configurations ?? []).some(configuration =>
-    (configuration.interfaces ?? []).some(iface =>
-      (iface.alternates ?? []).some(
-        alternate => alternate?.interfaceClass === USB_CLASS_STILL_IMAGE,
-      ),
-    ),
-  );
-}
+import { isMtpDevice } from '../src/transport/usb-interfaces.js';
 
 /**
  * Pick the first device with an MTP interface.
@@ -28,7 +18,7 @@ export function selectMtpDevice(
   return (
     devices.find(
       device =>
-        hasMtpInterface(device) &&
+        isMtpDevice(device) &&
         (vendorId == null || device.vendorId === vendorId) &&
         (productId == null || device.productId === productId),
     ) ?? null

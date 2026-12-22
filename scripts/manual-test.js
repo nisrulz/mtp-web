@@ -12,6 +12,7 @@ import path from 'node:path';
 import Mtp, { OBJECT_FORMAT } from 'mtp-web';
 import { usb } from 'usb';
 
+import { isMtpDevice } from '../src/transport/usb-interfaces.js';
 import { startPtpcameradGuard } from './macos-ptp.js';
 
 const vendorId = parseHex(process.env.MTP_VENDOR_ID);
@@ -34,16 +35,6 @@ function parsePositiveInteger(value, fallback) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
-function hasMtpInterface(device) {
-  return (device.configurations ?? []).some(configuration =>
-    (configuration.interfaces ?? []).some(iface =>
-      (iface.alternates ?? []).some(
-        alternate => alternate?.interfaceClass === 0x06,
-      ),
-    ),
-  );
-}
-
 async function findDevice() {
   const devices = await usb.getDevices();
   const matches = devices.filter(
@@ -52,7 +43,7 @@ async function findDevice() {
       (productId == null || candidate.productId === productId),
   );
 
-  return matches.find(hasMtpInterface) ?? null;
+  return matches.find(isMtpDevice) ?? null;
 }
 
 const device = await findDevice();

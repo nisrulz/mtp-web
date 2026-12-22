@@ -8,12 +8,44 @@ function makeDevice({
   productId = 0x4ee2,
   productName = 'Pixel 7',
   interfaceClass = 0x06,
+  interfaceSubclass = 0x01,
+  interfaceProtocol = 0x01,
+  interfaceName = null,
 } = {}) {
   return {
     vendorId,
     productId,
     productName,
-    configurations: [{ interfaces: [{ alternates: [{ interfaceClass }] }] }],
+    configurations: [
+      {
+        interfaces: [
+          {
+            alternates: [
+              {
+                interfaceClass,
+                interfaceSubclass,
+                interfaceProtocol,
+                interfaceName,
+                endpoints: [
+                  {
+                    endpointNumber: 1,
+                    direction: 'in',
+                    type: 'bulk',
+                    packetSize: 512,
+                  },
+                  {
+                    endpointNumber: 2,
+                    direction: 'out',
+                    type: 'bulk',
+                    packetSize: 512,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -23,8 +55,28 @@ test('selectMtpDevice finds a device with a Still Image interface', () => {
   assert.equal(selectMtpDevice([device]), device);
 });
 
+test('selectMtpDevice finds a device with an Android vendor MTP interface', () => {
+  const device = makeDevice({
+    interfaceClass: 0xff,
+    interfaceSubclass: 0xff,
+    interfaceProtocol: 0x00,
+    interfaceName: 'MTP',
+  });
+
+  assert.equal(selectMtpDevice([device]), device);
+});
+
 test('selectMtpDevice ignores a device without an MTP interface', () => {
-  assert.equal(selectMtpDevice([makeDevice({ interfaceClass: 0x08 })]), null);
+  assert.equal(
+    selectMtpDevice([
+      makeDevice({
+        interfaceClass: 0x08,
+        interfaceSubclass: 0x06,
+        interfaceProtocol: 0x50,
+      }),
+    ]),
+    null,
+  );
 });
 
 test('selectMtpDevice honors the vendor and product filter', () => {
