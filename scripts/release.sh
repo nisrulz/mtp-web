@@ -15,10 +15,13 @@ Steps:
   3. Run the checks.
   4. Tag the current commit.
   5. Push the tag to GitHub.
-  6. Publish the package to npm.
+  6. Create the GitHub release.
+  7. Publish the package to npm.
 
 The version bump happens in a pull request. Merge the pull request before you
-run this script.
+run this script. The release notes file must exist at
+changelog/release_<major>_<minor>_<patch>.md. The script uses the gh CLI to
+create the GitHub release.
 
 Options:
   --dry-run   Print the steps. Do not run them.
@@ -120,6 +123,12 @@ if git show-ref --verify --quiet "refs/tags/v$version"; then
   fail "the tag v$version already exists"
 fi
 
+release_notes="changelog/release_${version//./_}.md"
+
+if [[ ! -f "$release_notes" ]]; then
+  fail "release notes file '$release_notes' does not exist"
+fi
+
 published_version="$(
   npm view "$package_name" version \
     --fetch-timeout=10000 \
@@ -132,6 +141,10 @@ if [[ "$published_version" == "$version" ]]; then
 fi
 
 if [[ "$dry_run" != "1" ]]; then
+  command -v gh >/dev/null 2>&1 ||
+    fail "the GitHub CLI (gh) is not installed."
+  gh auth status >/dev/null 2>&1 ||
+    fail "gh is not authenticated. Run 'gh auth login' first."
   npm whoami >/dev/null 2>&1 ||
     fail "npm is not authenticated. Run 'npm login' first."
 fi
@@ -165,6 +178,15 @@ run git tag -a "v$version" -m "v$version"
 
 info "Push the tag to GitHub"
 run git push origin "v$version"
+
+info "Create the GitHub release"
+if [[ "$dry_run" == "1" ]]; then
+  printf '    $ tail -n +2 %s | gh release create v%s --title "mtp-web v%s" --notes-file -\n' \
+    "$release_notes" "$version" "$version"
+else
+  tail -n +2 "$release_notes" |
+    gh release create "v$version" --title "mtp-web v$version" --notes-file -
+fi
 
 info "Publish the package to npm"
 run npm publish --access public

@@ -207,7 +207,9 @@ The release script does these steps:
 4. It verifies that the local default branch matches the remote branch.
 5. It tags the current commit.
 6. It pushes the tag to GitHub.
-7. It publishes the package to npm.
+7. It creates the GitHub release from
+   `changelog/release_<major>_<minor>_<patch>.md`.
+8. It publishes the package to npm.
 
 ```bash
 make release-dry-run VERSION=0.2.0
@@ -217,12 +219,14 @@ make release VERSION=0.2.0
 The version must equal the version in `package.json` on the default branch. The
 script does not bump the version. `make release` and `make release-dry-run` use
 the version in `package.json` when you omit `VERSION`. The working tree must
-have no changes. The `npm` account must be authenticated. The script stops when
-a check fails, when the tag exists, when the version is not yet merged, or when
-the version is already published.
+have no changes. The `npm` account must be authenticated. The `gh` CLI must be
+installed and authenticated. The release notes file must exist before the
+release. The script stops when a check fails, when the tag exists, when the
+release notes file is missing, when the version is not yet merged, when the
+version is already published, or when the GitHub release cannot be created.
 
 A dry run does not run the checks. It does not change the repository. It does
-not publish the package.
+not create a GitHub release. It does not publish the package.
 
 The published tarball contains `src/`, `README.md`, `LICENSE` and `NOTICE`. The
 `files` field in `package.json` controls the list. Keep `LICENSE` and `NOTICE`
