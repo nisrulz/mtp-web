@@ -101,6 +101,7 @@ async function findNewestFile() {
 }
 
 mtp.addEventListener('error', event => {
+  process.exitCode = 1;
   console.error('MTP error:', event.error ?? event);
 });
 
@@ -122,6 +123,7 @@ mtp.addEventListener('ready', async () => {
     fs.writeFileSync(outputName, array);
     console.log(`Wrote ${outputName} (${array.byteLength} bytes)`);
   } catch (error) {
+    process.exitCode = 1;
     console.error('MTP read failed:', error);
   } finally {
     await mtp.close();
