@@ -832,18 +832,19 @@ async function uploadSelectedFile() {
   setUploadLabel('Uploading…');
 
   try {
-    const data = new Uint8Array(await file.arrayBuffer());
+    const data = file.stream();
     setNotice(`Uploading ${file.name}…`, 'warning');
     const handle = await mtp.uploadFile({
       storageId: currentStorage(),
       parentObjectHandle: currentFolder().handle,
       filename: file.name,
       data,
+      size: file.size,
       format: OBJECT_FORMAT.UNDEFINED,
       onProgress: sent =>
         setNotice(
           `Uploading ${file.name}… ${formatBytes(sent)} of ${formatBytes(
-            data.byteLength,
+            file.size,
           )}`,
           'warning',
         ),
