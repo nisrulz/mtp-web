@@ -32,6 +32,7 @@ const storageInfo = new Map();
 const usbSupported = isSupported();
 const logLines = [];
 const DOWNLOAD_URL_REVOKE_MS = 1000;
+const UPLOAD_PROGRESS_INTERVAL_MS = 100;
 
 function logContext(context) {
   if (!context) {
@@ -834,6 +835,20 @@ async function uploadSelectedFile() {
 
   try {
     const data = file.stream();
+    let lastProgressAt = 0;
+    const reportProgress = sent => {
+      const now = Date.now();
+      if (now - lastProgressAt < UPLOAD_PROGRESS_INTERVAL_MS) {
+        return;
+      }
+      lastProgressAt = now;
+      setNotice(
+        `Uploading ${file.name}… ${formatBytes(sent)} of ${formatBytes(
+          file.size,
+        )}`,
+        'warning',
+      );
+    };
     setNotice(`Uploading ${file.name}…`, 'warning');
     const handle = await mtp.uploadFile({
       storageId: currentStorage(),
@@ -842,13 +857,7 @@ async function uploadSelectedFile() {
       data,
       size: file.size,
       format: OBJECT_FORMAT.UNDEFINED,
-      onProgress: sent =>
-        setNotice(
-          `Uploading ${file.name}… ${formatBytes(sent)} of ${formatBytes(
-            file.size,
-          )}`,
-          'warning',
-        ),
+      onProgress: reportProgress,
     });
 
     let uploadedName = file.name;

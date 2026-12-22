@@ -1422,14 +1422,10 @@ test('uploadFile combines the data header and payload in one transfer', async ()
   assert.equal(handle, 12);
   assert.deepEqual(
     device.writes.map(write => write.bytes.byteLength),
-    [16, 20, 110, 12, 512, 496],
+    [16, 20, 110, 12, 1008],
   );
-  assert.equal(device.writes[4].bytes.byteLength, 512);
-  assert.equal(device.writes[5].bytes.byteLength, 496);
-  assert.deepEqual(
-    concatBytes([device.writes[4].bytes.slice(12), device.writes[5].bytes]),
-    data,
-  );
+  assert.equal(device.writes[4].bytes.byteLength, 1008);
+  assert.deepEqual(device.writes[4].bytes.slice(12), data);
   assert.equal(
     device.writes.filter(write => write.bytes.byteLength === 0).length,
     0,
@@ -1553,6 +1549,44 @@ test('uploadFile stops retrying duplicate names after 10 attempts', async () => 
   assert.equal(mtp.isTransportHealthy(), true);
 });
 
+test('a deadline before SendObject starts keeps the transport healthy', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  let armed = false;
+  const logger = {
+    info(message) {
+      if (message.includes('upload started')) {
+        armed = true;
+      }
+    },
+    debug(message, context) {
+      if (armed && message.includes('response') && context?.code === 'OK') {
+        now += 100;
+        armed = false;
+      }
+    },
+  };
+  const { mtp } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      response(OK, 1, [0x00010001, 0xffffffff, 77]),
+    ]),
+    { uploadDeadlineMs: 25, logLevel: 'debug', logger },
+  );
+
+  await assert.rejects(
+    () =>
+      mtp.uploadFile({
+        storageId: 0x00010001,
+        parentObjectHandle: 0xffffffff,
+        filename: 'late.bin',
+        data: new Uint8Array(1),
+      }),
+    /MTP upload deadline exceeded/,
+  );
+  assert.equal(mtp.isTransportHealthy(), true);
+});
+
 test('uploadFile preserves the deadline error when a name retry runs out of time', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -1637,7 +1671,7 @@ test('uploadFile does not add a zero-length packet to an unaligned data phase', 
   );
 });
 
-test('zero-length packets are off by default', async () => {
+test('zero-length packets are on by default', async () => {
   const stream = concatBytes([
     response(OK, 0),
     response(OK, 1, [0x00010001, 0xffffffff, 80]),
@@ -1652,6 +1686,32 @@ test('zero-length packets are off by default', async () => {
     storageId: 0x00010001,
     parentObjectHandle: 0xffffffff,
     filename: 'default-aligned.bin',
+    data: new Uint8Array(500),
+  });
+
+  assert.equal(
+    device.writes.filter(write => write.bytes.byteLength === 0).length,
+    1,
+  );
+});
+
+test('zero-length packets can be disabled', async () => {
+  const stream = concatBytes([
+    response(OK, 0),
+    response(OK, 1, [0x00010001, 0xffffffff, 80]),
+    response(OK, 2),
+  ]);
+  const device = new FakeDevice(stream);
+  const mtp = new Mtp(0x1234, 0x5678, device, {
+    sendZeroLengthPacket: false,
+  });
+  await mtp.ready;
+  await mtp.openSession();
+
+  await mtp.uploadFile({
+    storageId: 0x00010001,
+    parentObjectHandle: 0xffffffff,
+    filename: 'no-zlp.bin',
     data: new Uint8Array(500),
   });
 
@@ -2986,7 +3046,7 @@ test('transaction IDs wrap after the 32-bit limit', async () => {
   assert.equal(mtp.transactionID, 0);
 });
 
-test('uploadFile splits a large payload into 512-byte transfers', async () => {
+test('uploadFile splits a large payload into 16 KiB transfers', async () => {
   const stream = concatBytes([
     response(OK, 0),
     response(OK, 1, [0x00010001, 0xffffffff, 77]),
@@ -2997,7 +3057,7 @@ test('uploadFile splits a large payload into 512-byte transfers', async () => {
   await mtp.ready;
   await mtp.openSession();
 
-  const data = new Uint8Array(2000);
+  const data = new Uint8Array(40 * 1024);
   data[data.byteLength - 1] = 0xab;
 
   await mtp.uploadFile({
@@ -3008,9 +3068,32 @@ test('uploadFile splits a large payload into 512-byte transfers', async () => {
   });
 
   const sizes = device.writes.map(write => write.bytes.byteLength);
-  assert.ok(sizes.every(size => size <= 512));
-  assert.ok(sizes.filter(size => size === 512).length >= 2);
+  assert.ok(sizes.every(size => size <= 16 * 1024));
+  assert.ok(sizes.filter(size => size === 16 * 1024).length >= 2);
   assert.equal(device.writes.at(-1).bytes.at(-1), 0xab);
+});
+
+test('uploadFile aligns data transfers to the endpoint packet size', async () => {
+  const stream = concatBytes([
+    response(OK, 0),
+    response(OK, 1, [0x00010001, 0xffffffff, 77]),
+    response(OK, 2),
+  ]);
+  const device = new FakeDevice(stream);
+  const mtp = new Mtp(0x1234, 0x5678, device, { writeChunkSize: 512 });
+  await mtp.ready;
+  await mtp.openSession();
+  mtp.usbconfig.outPacketSize = 1024;
+
+  await mtp.uploadFile({
+    storageId: 0x00010001,
+    parentObjectHandle: 0xffffffff,
+    filename: 'aligned.bin',
+    data: new Uint8Array(2500),
+  });
+
+  const sizes = device.writes.slice(4).map(write => write.bytes.byteLength);
+  assert.deepEqual(sizes, [1024, 1024, 464]);
 });
 
 test('decodeDevicePropDesc decodes range and enumeration forms', () => {
@@ -4510,22 +4593,22 @@ test('getThumb returns an empty array when the device sends no data phase', asyn
   assert.deepEqual(commandParameters(device, 1), [7]);
 });
 
-test('streaming upload splits source chunks and reports bytes sent', async () => {
+test('streaming upload coalesces source chunks and reports bytes sent', async () => {
   const stream = concatBytes([
     response(OK, 0),
     response(OK, 1, [0x00010001, 0xffffffff, 77]),
     response(OK, 2),
   ]);
   const device = new FakeDevice(stream);
-  const mtp = new Mtp(0x1234, 0x5678, device, { writeChunkSize: 16 });
+  const mtp = new Mtp(0x1234, 0x5678, device, { writeChunkSize: 512 });
   await mtp.ready;
   await mtp.openSession();
 
   const progress = [];
-  const payload = Uint8Array.from({ length: 22 }, (_, index) => index + 1);
+  const payload = Uint8Array.from({ length: 1200 }, (_, index) => index & 0xff);
   async function* source() {
-    yield payload.subarray(0, 21);
-    yield payload.subarray(21);
+    yield payload.subarray(0, 600);
+    yield payload.subarray(600);
   }
 
   const handle = await mtp.uploadFile({
@@ -4538,7 +4621,7 @@ test('streaming upload splits source chunks and reports bytes sent', async () =>
   });
 
   assert.equal(handle, 77);
-  assert.deepEqual(progress, [4, 20, 21, 22]);
+  assert.deepEqual(progress, [500, 1012, 1200]);
 
   const sendObjectIndex = device.writes.findIndex(({ bytes }) => {
     if (bytes.byteLength !== 12) {
@@ -4560,9 +4643,56 @@ test('streaming upload splits source chunks and reports bytes sent', async () =>
     .map(({ bytes }) => bytes);
   assert.deepEqual(
     packets.map(packet => packet.byteLength),
-    [16, 16, 1, 1],
+    [512, 512, 188],
   );
   assert.deepEqual(concatBytes(packets), dataPacket(0x100d, 2, payload));
+});
+
+test('uploadFile stops reading a streaming source after the declared size', async () => {
+  const stream = concatBytes([
+    response(OK, 0),
+    response(OK, 1, [0x00010001, 0xffffffff, 77]),
+    response(OK, 2),
+  ]);
+  const device = new FakeDevice(stream);
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+  let nextCalls = 0;
+  let returnCalls = 0;
+  const source = {
+    [Symbol.asyncIterator]() {
+      return {
+        next() {
+          nextCalls += 1;
+          if (nextCalls === 1) {
+            return Promise.resolve({
+              done: false,
+              value: Uint8Array.of(1, 2, 3, 4),
+            });
+          }
+          return new Promise(() => {});
+        },
+        async return() {
+          returnCalls += 1;
+          return { done: true };
+        },
+      };
+    },
+  };
+
+  const handle = await mtp.uploadFile({
+    storageId: 0x00010001,
+    parentObjectHandle: 0xffffffff,
+    filename: 'exact.bin',
+    data: source,
+    size: 4,
+  });
+
+  assert.equal(handle, 77);
+  assert.equal(nextCalls, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(returnCalls, 1);
 });
 
 test('uploadFile rejects a short streaming source', async () => {
@@ -4590,6 +4720,60 @@ test('uploadFile rejects a short streaming source', async () => {
     /expected 3 bytes/,
   );
   assert.equal(mtp.transportHealthy, false);
+});
+
+test('uploadFile validates callbacks and signal before sending commands', async () => {
+  const { mtp, device } = await openMtp(response(OK, 0));
+  const options = {
+    storageId: 0x00010001,
+    parentObjectHandle: 0xffffffff,
+    filename: 'bad.bin',
+    data: new Uint8Array(1),
+  };
+
+  await assert.rejects(
+    () => mtp.uploadFile({ ...options, onProgress: 'nope' }),
+    /onProgress must be a function/,
+  );
+  await assert.rejects(
+    () => mtp.uploadFile({ ...options, signal: {} }),
+    /signal must be an AbortSignal/,
+  );
+  assert.equal(device.writes.length, 1);
+});
+
+test('a throwing progress callback does not stop the upload', async () => {
+  const warnings = [];
+  const logger = {
+    warn: (message, context) => warnings.push({ message, context }),
+  };
+  const { mtp } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      response(OK, 1, [0x00010001, 0xffffffff, 77]),
+      response(OK, 2),
+    ]),
+    { logLevel: 'warn', logger },
+  );
+
+  const handle = await mtp.uploadFile({
+    storageId: 0x00010001,
+    parentObjectHandle: 0xffffffff,
+    filename: 'progress.bin',
+    data: new Uint8Array(10),
+    onProgress() {
+      throw new Error('progress failed');
+    },
+  });
+
+  assert.equal(handle, 77);
+  assert.ok(
+    warnings.some(
+      warning =>
+        warning.message.includes('upload progress callback failed') &&
+        warning.context?.error.message === 'progress failed',
+    ),
+  );
 });
 
 test('uploadFile requires a size for an AsyncIterable', async () => {
@@ -4730,6 +4914,60 @@ test('an aborted streaming upload marks the transport unhealthy', async () => {
   assert.equal(mtp.transportHealthy, false);
 });
 
+test('the upload response wait scales with the upload size', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { mtp } = await openMtp(
+    concatBytes([
+      response(OK, 0),
+      response(OK, 1, [0x00010001, 0xffffffff, 77]),
+    ]),
+    {
+      readTimeoutMs: 10,
+      transferDeadlineMs: 100,
+      writeChunkSize: 4 * 1024 * 1024 + 1024,
+    },
+  );
+  let captured;
+  const readResponse = mtp._readResponse.bind(mtp);
+  t.mock.method(
+    mtp,
+    '_readResponse',
+    async (transactionID, deadline, operationCode, uploadDeadline, idle) => {
+      if (operationCode === 0x100d) {
+        captured = {
+          transactionID,
+          deadline,
+          operationCode,
+          uploadDeadline,
+          idle,
+        };
+        return { code: 'OK', codeValue: OK, transactionID };
+      }
+      return readResponse(
+        transactionID,
+        deadline,
+        operationCode,
+        uploadDeadline,
+        idle,
+      );
+    },
+  );
+
+  const size = 4 * 1024 * 1024 + 1;
+  const handle = await mtp.uploadFile({
+    storageId: 0x00010001,
+    parentObjectHandle: 0xffffffff,
+    filename: 'large-response.bin',
+    data: new Uint8Array(size),
+  });
+
+  assert.equal(handle, 77);
+  assert.equal(captured.operationCode, 0x100d);
+  assert.equal(captured.idle, 2010);
+  assert.equal(captured.deadline - now, 2010);
+});
+
 test('the upload deadline stops a source that continues to produce data', async t => {
   const device = new FakeDevice(
     concatBytes([
@@ -4738,17 +4976,21 @@ test('the upload deadline stops a source that continues to produce data', async 
       response(OK, 2),
     ]),
   );
-  const mtp = new Mtp(0x1234, 0x5678, device, { uploadDeadlineMs: 25 });
+  const mtp = new Mtp(0x1234, 0x5678, device, {
+    uploadDeadlineMs: 25,
+    writeChunkSize: 512,
+  });
   await mtp.ready;
   await mtp.openSession();
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   let sourceClosed = false;
+  const payload = Uint8Array.from({ length: 1800 }, (_, index) => index & 0xff);
   const source = async function* () {
     try {
-      for (const value of [1, 2, 3]) {
+      for (let offset = 0; offset < payload.length; offset += 600) {
         now += 10;
-        yield Uint8Array.of(value);
+        yield payload.subarray(offset, offset + 600);
       }
     } finally {
       sourceClosed = true;
@@ -4762,15 +5004,14 @@ test('the upload deadline stops a source that continues to produce data', async 
         parentObjectHandle: 0xffffffff,
         filename: 'slow.bin',
         data: source(),
-        size: 3,
+        size: payload.byteLength,
       }),
     /MTP upload deadline exceeded/,
   );
 
-  const [first, second] = device.writes.slice(4).map(write => write.bytes);
   assert.deepEqual(
-    [...first, ...second],
-    [...dataPacket(0x100d, 2, Uint8Array.of(1, 2, 3)).slice(0, -1)],
+    concatBytes(device.writes.slice(4).map(write => write.bytes)),
+    dataPacket(0x100d, 2, payload).slice(0, 12 + 1012),
   );
   assert.equal(device.writes.length, 6);
   assert.equal(sourceClosed, true);

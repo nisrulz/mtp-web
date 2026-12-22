@@ -10,6 +10,7 @@ import {
  * @typedef {object} DataOutput
  * @property {number} writeChunkSize
  * @property {number} uploadSourceTimeoutMs
+ * @property {{outPacketSize?: number}|null} [usbconfig]
  * @property {(buffer: ArrayBuffer|Uint8Array, uploadDeadline?: number) => Promise<unknown>} write
  * @property {(length: number, uploadDeadline?: number) => Promise<void>} _endDataPhase
  */
@@ -31,6 +32,15 @@ function dataContainerHeader(code, transactionID, payloadLength) {
     transactionID,
   );
   return header;
+}
+
+function payloadChunkSize(output) {
+  const packetSize = output.usbconfig?.outPacketSize || 512;
+  const requested = output.writeChunkSize;
+  const aligned = Math.max(packetSize, requested - (requested % packetSize));
+  const minimum =
+    Math.ceil((CONTAINER_HEADER_BYTES + 1) / packetSize) * packetSize;
+  return Math.max(aligned, minimum);
 }
 
 /**
@@ -81,12 +91,15 @@ export async function writeDataContainerIterable(
   output,
   { code, transactionID },
   { iterator, size },
-  { signal, onProgress, uploadDeadline } = {},
+  options = {},
 ) {
-  let pendingHeader = dataContainerHeader(code, transactionID, size);
-  let bytesSent = 0;
+  const { signal, uploadDeadline } = options;
+  const header = dataContainerHeader(code, transactionID, size);
+  const writer = createChunkWriter(output, header, options);
+  let received = 0;
+  let finished = false;
 
-  for (;;) {
+  while (received < size) {
     if (signal?.aborted) {
       throw createAbortError();
     }
@@ -98,6 +111,7 @@ export async function writeDataContainerIterable(
       uploadDeadline,
     );
     if (done) {
+      finished = true;
       break;
     }
 
@@ -105,33 +119,85 @@ export async function writeDataContainerIterable(
     if (chunk.byteLength === 0) {
       continue;
     }
-    if (bytesSent + chunk.byteLength > size) {
+    if (received + chunk.byteLength > size) {
       throw new RangeError(
         `Upload data exceeds the declared size of ${size} bytes.`,
       );
     }
 
-    bytesSent = await writeDataPayload(output, chunk, {
-      header: pendingHeader,
-      bytesSent,
-      signal,
-      onProgress,
-      uploadDeadline,
-    });
-    pendingHeader = undefined;
+    await writer.write(chunk);
+    received += chunk.byteLength;
   }
 
-  if (pendingHeader) {
-    if (signal?.aborted) {
-      throw createAbortError();
-    }
-    await output.write(pendingHeader, uploadDeadline);
+  const bytesSent = await writer.finish();
+  if (!finished && received === size) {
+    Promise.resolve()
+      .then(() => iterator?.return?.())
+      .catch(() => {});
   }
   if (bytesSent === size) {
     await output._endDataPhase(CONTAINER_HEADER_BYTES + size, uploadDeadline);
   }
 
   return bytesSent;
+}
+
+function createChunkWriter(output, header, options) {
+  const { signal, onProgress, uploadDeadline } = options;
+  const chunkSize = payloadChunkSize(output);
+  const buffer = new Uint8Array(chunkSize);
+  let buffered = 0;
+  let headerPending = true;
+  let bytesSent = 0;
+
+  async function flush() {
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+    const payload = buffer.subarray(0, buffered);
+    if (headerPending) {
+      const packet = new Uint8Array(CONTAINER_HEADER_BYTES + buffered);
+      packet.set(header);
+      packet.set(payload, CONTAINER_HEADER_BYTES);
+      await output.write(packet, uploadDeadline);
+      headerPending = false;
+    } else {
+      await output.write(payload, uploadDeadline);
+    }
+    bytesSent += buffered;
+    buffered = 0;
+    onProgress?.(bytesSent);
+  }
+
+  return {
+    async write(chunk) {
+      let offset = 0;
+      while (offset < chunk.byteLength) {
+        const limit = headerPending
+          ? chunkSize - CONTAINER_HEADER_BYTES
+          : chunkSize;
+        const count = Math.min(limit - buffered, chunk.byteLength - offset);
+        buffer.set(chunk.subarray(offset, offset + count), buffered);
+        buffered += count;
+        offset += count;
+        if (buffered === limit) {
+          await flush();
+        }
+      }
+    },
+    async finish() {
+      if (buffered > 0) {
+        await flush();
+      } else if (headerPending) {
+        if (signal?.aborted) {
+          throw createAbortError();
+        }
+        await output.write(header, uploadDeadline);
+        headerPending = false;
+      }
+      return bytesSent;
+    },
+  };
 }
 
 /**
@@ -145,13 +211,14 @@ async function writeDataPayload(
   { header, bytesSent = 0, signal, onProgress, uploadDeadline },
 ) {
   let offset = 0;
+  const chunkSize = payloadChunkSize(output);
 
   if (header) {
     // Some devices treat a short transfer that contains only the header
     // as the end of the data phase.
     const firstPayloadLength = Math.min(
       payload.byteLength,
-      output.writeChunkSize - CONTAINER_HEADER_BYTES,
+      chunkSize - CONTAINER_HEADER_BYTES,
     );
     const firstPacket = new Uint8Array(
       CONTAINER_HEADER_BYTES + firstPayloadLength,
@@ -171,10 +238,7 @@ async function writeDataPayload(
       throw createAbortError();
     }
 
-    const chunkEnd = Math.min(
-      offset + output.writeChunkSize,
-      payload.byteLength,
-    );
+    const chunkEnd = Math.min(offset + chunkSize, payload.byteLength);
     await output.write(payload.subarray(offset, chunkEnd), uploadDeadline);
     offset = chunkEnd;
     onProgress?.(bytesSent + offset);

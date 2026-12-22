@@ -105,9 +105,9 @@ export interface MtpOptions {
   logLevel?: MtpLogLevel;
   /** Custom log sink. Missing levels are silent. */
   logger?: MtpLogger;
-  /** USB OUT payload chunk size. Defaults to 512 bytes. */
+  /** USB OUT payload chunk size. Defaults to 16384 bytes. */
   writeChunkSize?: number;
-  /** Append a zero-length packet to aligned data phases. Defaults to false. */
+  /** Append a zero-length packet to aligned data phases. Defaults to true. */
   sendZeroLengthPacket?: boolean;
 }
 
