@@ -27,7 +27,7 @@ import { writeDataContainer, writeDataContainerIterable } from './data-out.js';
  */
 
 const MAX_UPLOAD_PAYLOAD_BYTES = 0xffffffff - CONTAINER_HEADER_BYTES;
-const MAX_FILENAME_LENGTH = 255;
+const MAX_FILENAME_LENGTH = 254;
 const MAX_UPLOAD_NAME_ATTEMPTS = 10;
 
 function isAsyncIterable(value) {

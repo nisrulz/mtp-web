@@ -1483,6 +1483,51 @@ test('uploadFile retries with a numbered name when the device rejects a duplicat
   );
 });
 
+test('uploadFile keeps a retried long filename within the MTP string limit', async () => {
+  const stream = concatBytes([
+    response(OK, 0),
+    response(GENERAL_ERROR, 1),
+    response(OK, 2, [0x00010001, 0xffffffff, 12]),
+    response(OK, 3),
+  ]);
+  const device = new FakeDevice(stream);
+  const mtp = new Mtp(0x1234, 0x5678, device);
+  await mtp.ready;
+  await mtp.openSession();
+
+  const filename = `${'a'.repeat(250)}.txt`;
+  await mtp.uploadFile({
+    storageId: 0x00010001,
+    parentObjectHandle: 0xffffffff,
+    filename,
+    data: new Uint8Array(1),
+  });
+
+  const written = joinWrites(device);
+  const view = new DataView(
+    written.buffer,
+    written.byteOffset,
+    written.byteLength,
+  );
+  const datasets = [];
+  let offset = 0;
+  while (offset + 12 <= written.byteLength) {
+    const length = view.getUint32(offset, true);
+    if (
+      view.getUint16(offset + 4, true) === DATA_BLOCK &&
+      view.getUint16(offset + 6, true) === 0x100c
+    ) {
+      datasets.push(written.slice(offset + 12, offset + length));
+    }
+    offset += length;
+  }
+
+  assert.equal(datasets.length, 2);
+  const retried = decodeObjectInfo(datasets[1]).filename;
+  assert.equal(retried.length, 254);
+  assert.match(retried, / \(2\)\.txt$/);
+});
+
 test('uploadFile stops retrying duplicate names after 10 attempts', async () => {
   const stream = concatBytes([
     response(OK, 0),
